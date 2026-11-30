@@ -114,6 +114,18 @@
         <tbody id="round-rows" class="divide-y divide-slate-100"></tbody>
       </table></div>
     </div>
+    <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-bold">배점(심사 구분별)</h2>
+        <div class="flex gap-2">
+          <button id="reset-scoring" class="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50">이 심사 구분 기본 배점으로</button>
+          <button id="save-scoring" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">배점 저장</button>
+        </div>
+      </div>
+      <p class="text-xs text-slate-500">심사 구분을 고른 뒤 분야별 항목 배점을 고칩니다. 빈칸 또는 0은 그 분야에서 평가하지 않는 항목입니다. 저장하면 심사위원 채점 화면과 결과 집계에 바로 반영됩니다(서버 다시 배포 불필요). 이미 제출된 심사표가 있는 분야는 배점을 바꿀 수 없으니, 바꾸려면 먼저 제출을 취소하세요. 배점을 바꾸면 종이 평가표와 운영 변경 기록도 함께 고칩니다.</p>
+      <div id="scoring-rounds" class="flex flex-wrap gap-1"></div>
+      <div id="scoring-body" class="grid gap-4 md:grid-cols-3"></div>
+    </div>
   </section>
 </main>
 

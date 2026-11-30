@@ -1,5 +1,5 @@
 'use strict';
-const { LEVELS, BASIS_LABEL, MODE_LABEL, itemsFor, needsVerify } = window.CRITERIA;
+const { LEVELS, BASIS_LABEL, MODE_LABEL, ITEMS, itemsFor, needsVerify, itemLabel } = window.CRITERIA;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -36,7 +36,7 @@ async function refresh() {
   if (!roundsDirty) roundRows = rounds().map((r) => ({ ...r }));
   if (!roundOf(statusRound)) statusRound = rounds()[0]?.id;
   if (!roundOf(resultRound)) resultRound = rounds()[0]?.id;
-  renderEntries(); renderStatus(); renderResults(); renderRounds(); renderImportHint();
+  renderEntries(); renderStatus(); renderResults(); renderRounds(); renderScoring(); renderImportHint();
   $('#judges').value = (state.settings.judges || []).join('\n');
 }
 
@@ -252,7 +252,9 @@ function renderRounds() {
     const r = roundRows[Number(el.dataset.ri)], f = el.dataset.rf;
     r[f] = el.type === 'checkbox' ? el.checked : f === 'count' ? Number(el.value) : el.value;
     roundsDirty = true;
+    if (f === 'basis' || f === 'name') renderScoring();
   }));
+  renderScoring();
   const move = (i, d) => { const [x] = roundRows.splice(i, 1); roundRows.splice(i + d, 0, x); roundsDirty = true; renderRounds(); };
   $('#round-rows').querySelectorAll('[data-up]').forEach((b) => b.onclick = () => move(Number(b.dataset.up), -1));
   $('#round-rows').querySelectorAll('[data-down]').forEach((b) => b.onclick = () => move(Number(b.dataset.down), 1));
@@ -268,6 +270,56 @@ $('#save-rounds').onclick = async () => {
     await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ rounds: roundRows }) });
     roundsDirty = false; dirty = false; await refresh(); alert('심사 구분을 저장했습니다.');
   } catch (e) { alert(e.message); }
+};
+
+// ---------- 설정: 배점 ----------
+let scoringRound = null;
+function effectiveScoring(r) {
+  // 화면에 보일 배점: 저장된 값이 있으면 그 값, 없으면 현재 적용 중인 기본 배점
+  const out = {};
+  for (const lv of Object.keys(LEVELS)) {
+    const items = itemsFor(lv, r);
+    out[lv] = Object.fromEntries(ITEMS.map((it) => [it.key, items.find((x) => x.key === it.key)?.max ?? '']));
+  }
+  return out;
+}
+function renderScoring() {
+  if (!roundRows.length) { $('#scoring-body').innerHTML = ''; return; }
+  if (scoringRound == null || scoringRound >= roundRows.length) scoringRound = 0;
+  $('#scoring-rounds').innerHTML = roundRows.map((r, i) => `<button class="seg ${i === scoringRound ? 'on' : ''}" data-si="${i}">${esc(r.name || `${i + 1}번째 심사`)}</button>`).join('');
+  $('#scoring-rounds').querySelectorAll('button').forEach((b) => b.onclick = () => { scoringRound = Number(b.dataset.si); renderScoring(); });
+  const r = roundRows[scoringRound];
+  const cur = r.scoring ? { ...effectiveScoring({ ...r, scoring: null }), ...r.scoring } : effectiveScoring(r);
+  $('#scoring-body').innerHTML = Object.values(LEVELS).map((lv) => {
+    const vals = cur[lv.code] || {};
+    const sum = ITEMS.reduce((a, it) => a + (Number(vals[it.key]) || 0), 0);
+    return `<div class="rounded-lg border border-slate-200">
+      <div class="px-3 py-2 bg-slate-50 text-xs font-bold flex justify-between"><span>${esc(lv.short)}</span><span class="${sum === 100 ? 'text-emerald-600' : 'text-rose-600'}">합계 ${sum}${sum === 100 ? '' : ' (100 아님)'}</span></div>
+      <table class="w-full text-xs"><tbody class="divide-y divide-slate-100">${ITEMS.map((it) => `<tr>
+        <td class="p-2">${esc(itemLabel(it, r.basis))}</td>
+        <td class="p-2 text-right"><input type="number" min="0" max="100" step="1" data-lv="${lv.code}" data-k="${it.key}" value="${!Number(vals[it.key]) ? '' : vals[it.key]}" class="w-16 text-right rounded border border-slate-300 py-1 px-1.5" placeholder="-"/></td></tr>`).join('')}</tbody></table></div>`;
+  }).join('');
+  $('#scoring-body').querySelectorAll('input[data-lv]').forEach((inp) => inp.addEventListener('change', () => {
+    const rr = roundRows[scoringRound];
+    const base = rr.scoring ? { ...effectiveScoring({ ...rr, scoring: null }), ...rr.scoring } : effectiveScoring(rr);
+    const sc = {};
+    for (const lv of Object.keys(LEVELS)) sc[lv] = { ...base[lv] };
+    const v = inp.value.trim();
+    sc[inp.dataset.lv][inp.dataset.k] = v === '' ? 0 : Math.max(0, Math.min(100, Math.round(Number(v)) || 0));
+    for (const lv of Object.keys(sc)) for (const k of Object.keys(sc[lv])) if (sc[lv][k] === '') sc[lv][k] = 0;
+    rr.scoring = sc; roundsDirty = true; renderScoring();
+  }));
+}
+$('#reset-scoring').onclick = () => {
+  const r = roundRows[scoringRound]; if (!r) return;
+  if (!confirm(`"${r.name}" 배점을 코드에 정한 기본 배점으로 되돌릴까요? (배점 저장을 눌러야 반영)`)) return;
+  r.scoring = null; roundsDirty = true; renderScoring();
+};
+$('#save-scoring').onclick = async () => {
+  const r = roundRows[scoringRound];
+  const bad = r && r.scoring ? Object.values(LEVELS).filter((lv) => ITEMS.reduce((a, it) => a + (Number(r.scoring[lv.code]?.[it.key]) || 0), 0) !== 100).map((lv) => lv.short) : [];
+  if (bad.length && !confirm(`합계가 100점이 아닌 분야가 있습니다: ${bad.join(', ')}\n그대로 저장할까요?`)) return;
+  $('#save-rounds').onclick();
 };
 
 window.addEventListener('beforeunload', (e) => { if (dirty || roundsDirty) { e.preventDefault(); e.returnValue = ''; } });

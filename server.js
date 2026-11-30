@@ -170,6 +170,27 @@ function cleanEntry(e, i) {
   };
 }
 
+// 관리자 화면에서 정한 배점 { L1: { itemKey: 점수 } } 정리. 값이 없으면 null(기본 배점 사용)
+function cleanScoring(sc, roundName) {
+  if (!sc || typeof sc !== 'object') return null;
+  const keys = C.ITEMS.map((it) => it.key);
+  const out = {};
+  for (const level of Object.keys(C.LEVELS)) {
+    const v = sc[level];
+    if (!v || typeof v !== 'object' || !Object.keys(v).length) continue;
+    const lv = {};
+    for (const k of keys) {
+      if (v[k] === undefined || v[k] === null || v[k] === '') continue;
+      const n = Number(v[k]);
+      if (!Number.isInteger(n) || n < 0 || n > 100) throw new Error(`"${roundName}" ${C.LEVELS[level].name} 배점은 0~100 사이의 정수로 입력하세요.`);
+      lv[k] = n;
+    }
+    if (!Object.values(lv).some((n) => n > 0)) throw new Error(`"${roundName}" ${C.LEVELS[level].name}에 배점이 있는 항목이 1개 이상 있어야 합니다.`);
+    out[level] = lv;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function cleanRounds(list) {
   if (!Array.isArray(list) || !list.length) throw new Error('심사 구분을 1개 이상 두어야 합니다.');
   const used = new Set();
@@ -180,7 +201,18 @@ function cleanRounds(list) {
     const name = str(r.name, 40);
     if (!name) throw new Error(`${i + 1}번째 심사 구분의 이름을 입력하세요.`);
     const count = Math.max(1, Math.min(30, Number(r.count) || 1));
-    return { id, name, date: str(r.date, 40), basis: r.basis === 'plan' ? 'plan' : 'demo', verify: !!r.verify, mode: r.mode === 'award' ? 'award' : 'advance', count };
+    const prev = db.settings.rounds.find((x) => x.id === id);
+    const scoring = cleanScoring(r.scoring === undefined ? prev?.scoring : r.scoring, name);
+    const out = { id, name, date: str(r.date, 40), basis: r.basis === 'plan' ? 'plan' : 'demo', verify: !!r.verify, mode: r.mode === 'award' ? 'award' : 'advance', count };
+    if (scoring) out.scoring = scoring;
+    // 이미 제출된 심사표가 있는 분야는 배점·평가 방식으로 바뀌는 항목 구성을 바꿀 수 없다
+    if (prev) for (const level of Object.keys(C.LEVELS)) {
+      const sig = (rd) => JSON.stringify(C.itemsFor(level, rd).map((it) => [it.key, it.max]));
+      if (sig(prev) === sig(out)) continue;
+      const n = Object.values(db.submissions).filter((s) => s.round === prev.id && db.entries.find((e) => e.id === s.entryId)?.level === level).length;
+      if (n) throw new Error(`"${prev.name}" ${C.LEVELS[level].name}에 제출된 심사표가 ${n}건 있어 배점(또는 평가 방식)을 바꿀 수 없습니다. 먼저 제출을 취소하세요.`);
+    }
+    return out;
   });
   const removed = db.settings.rounds.filter((r) => !used.has(r.id));
   for (const r of removed) {

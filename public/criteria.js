@@ -82,10 +82,19 @@
     { key: 'correct', label: '결과값 정확성', desc: '출력 결과가 기대 결과(수작업 결과)와 일치하는지' },
   ];
 
-  // round: 심사 구분 객체 { basis, verify, ... }
+  // 코드에 정한 기본 배점 (관리자 화면에서 배점을 따로 정하지 않았을 때)
+  function defaultMax(it, level, basis) {
+    return basis === 'demo' && it.maxDemo ? it.maxDemo[level] : it.max[level];
+  }
+
+  // round: 심사 구분 객체 { basis, verify, scoring?, ... }
+  //  scoring: 관리자 화면 "설정 > 배점"에서 정한 값 { L1: { problem: 25, ... }, ... }
+  //  해당 분야 값이 있으면 그 값을 쓰고(0 또는 빈칸 = 평가 안 함), 없으면 기본 배점을 쓴다.
   function itemsFor(level, round) {
     const basis = round && round.basis === 'plan' ? 'plan' : 'demo';
-    const maxOf = (it) => (basis === 'demo' && it.maxDemo ? it.maxDemo[level] : it.max[level]);
+    const sc = round && round.scoring && round.scoring[level];
+    const custom = sc && Object.keys(sc).length > 0;
+    const maxOf = (it) => (custom ? (Number(sc[it.key]) > 0 ? Number(sc[it.key]) : null) : defaultMax(it, level, basis));
     return ITEMS.filter((it) => maxOf(it) != null).map((it) => ({
       key: it.key,
       label: typeof it.label === 'string' ? it.label : it.label[basis],
@@ -98,7 +107,10 @@
     return !!(round && round.verify) && (level === 'L2' || level === 'L3');
   }
 
-  const api = { LEVELS, DEFAULT_ROUNDS, BASIS_LABEL, MODE_LABEL, ITEMS, TIE_BREAK, VERIFY_ITEMS, itemsFor, needsVerify };
+  // 배점 편집 화면용: 모든 항목의 이름과 기본 배점
+  function itemLabel(it, basis) { return typeof it.label === 'string' ? it.label : it.label[basis === 'plan' ? 'plan' : 'demo']; }
+
+  const api = { LEVELS, DEFAULT_ROUNDS, BASIS_LABEL, MODE_LABEL, ITEMS, TIE_BREAK, VERIFY_ITEMS, itemsFor, needsVerify, defaultMax, itemLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CRITERIA = api;
 })(typeof window !== 'undefined' ? window : globalThis);
