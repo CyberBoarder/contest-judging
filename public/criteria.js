@@ -22,16 +22,21 @@
   const MODE_LABEL = { advance: '다음 심사 진출팀 선정', award: '수상작 선정(1·2·3등)' };
 
   // 항목 키는 분야 공통으로 쓰고 배점만 분야별로 다르게 둔다. (null = 해당 분야 평가 안 함)
+  // maxDemo: 발표·시연(2차) 심사에만 적용하는 배점. 없으면 max를 그대로 쓴다.
+  //  2026-11-30 변경: 2차에 "Gemini Enterprise 계정 활용도" 10점 신설(전 분야), 분야별 큰 항목 2개에서 5점씩 조정.
+  //  1차(기획안 서면) 배점과 결과는 그대로 둔다. 근거: 운영변경기록 2026-11-30
   const ITEMS = [
     {
       key: 'problem', label: '문제 정의 및 필요성',
       desc: '자동화 대상 업무의 문제점과 개선 필요성',
       max: { L1: 30, L2: 10, L3: 15 },
+      maxDemo: { L1: 25, L2: 10, L3: 15 },
     },
     {
       key: 'creative', label: '창의성·해결방안 적절성',
       desc: '해결 방식의 새로움과 적절성',
       max: { L1: 30, L2: 15, L3: 15 },
+      maxDemo: { L1: 25, L2: 15, L3: 15 },
     },
     {
       key: 'impl',
@@ -41,6 +46,7 @@
         demo: '입력·처리·검증·출력 자동화 수준, 테스트 시나리오 통과 여부',
       },
       max: { L1: null, L2: 35, L3: 25 },
+      maxDemo: { L1: null, L2: 30, L3: 20 },
     },
     {
       key: 'effect', label: '업무개선 효과·현장적합성',
@@ -50,11 +56,18 @@
         L3: '처리시간 절감, 정확도 유지, 현장 적용 적합성(수업 종료 후 추가 개선성과 포함). 수업 제출본을 그대로 다시 제출한 경우 추가 개선성과 0점',
       },
       max: { L1: 20, L2: 25, L3: 30 },
+      maxDemo: { L1: 20, L2: 20, L3: 25 },
     },
     {
       key: 'feasible', label: '실현가능성·재현성·확장성',
       desc: '다른 사용자·부서가 같은 결과를 재현하고 확장할 수 있는지',
       max: { L1: 20, L2: 15, L3: 15 },
+    },
+    {
+      key: 'account', label: 'Gemini Enterprise 계정 활용도',
+      desc: '지원받은 계정을 결과물 기획·구현·검증에 활용한 정도와 [양식 8] 계정 활용 내역서 증빙. 미사용 또는 [양식 8] 미제출은 0점',
+      max: { L1: null, L2: null, L3: null },
+      maxDemo: { L1: 10, L2: 10, L3: 10 },
     },
   ];
 
@@ -72,11 +85,12 @@
   // round: 심사 구분 객체 { basis, verify, ... }
   function itemsFor(level, round) {
     const basis = round && round.basis === 'plan' ? 'plan' : 'demo';
-    return ITEMS.filter((it) => it.max[level] != null).map((it) => ({
+    const maxOf = (it) => (basis === 'demo' && it.maxDemo ? it.maxDemo[level] : it.max[level]);
+    return ITEMS.filter((it) => maxOf(it) != null).map((it) => ({
       key: it.key,
       label: typeof it.label === 'string' ? it.label : it.label[basis],
       desc: typeof it.desc === 'string' ? it.desc : (it.desc[basis] || it.desc[level]),
-      max: it.max[level],
+      max: maxOf(it),
     }));
   }
 
