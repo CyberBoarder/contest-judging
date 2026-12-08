@@ -159,7 +159,7 @@ const str = (v, n = 300) => String(v ?? '').trim().slice(0, n);
 // 자료 링크: { label, url, round? } — round가 없으면 첫 심사 구분 자료로 봄
 const MAX_LINKS = 40;
 function cleanLink(l) {
-  const out = { label: str(l?.label, 60) || '자료', url: str(l?.url, 1000) };
+  const out = { label: str(l?.label, 90) || '자료', url: str(l?.url, 1000) };
   if (!/^https?:\/\//i.test(out.url)) return null;
   if (l.round && getRound(l.round) && roundIndex(l.round) > 0) out.round = l.round;
   return out;
@@ -346,7 +346,9 @@ function importSource(rid) {
 }
 const importConfig = () => Object.fromEntries(db.settings.rounds.map((r) => {
   const s = importSource(r.id);
-  return [r.id, { form: !!(s.url && s.key), deadline: s.deadline || '' }];
+  const w = autoSyncWindow(r.id);
+  return [r.id, { form: !!(s.url && s.key), deadline: s.deadline || '',
+    auto: w ? { from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(), every: AUTO_SYNC_MIN, last: autoSync[r.id] || null } : null }];
 }));
 
 async function fetchFormRecords(rid) {
@@ -370,13 +372,19 @@ async function fetchFormRecords(rid) {
 const LATER_SKIP = /^(타임스탬프|사용자이름|이메일|출품분야|참가분야|결과물|대표자|팀구성|배정|실행환경|제출확인|개인정보|동의)/;
 const LATER_LABELS = [[/^보완기획안/, '보완기획안'], [/^발표자료/, '발표자료'], [/^제출양식/, '제출양식'], [/^자동화결과물/, '자동화결과물'],
   [/^시연영상/, '시연영상'], [/^대용량/, '대용량 링크'], [/^추가개선|^현장검증/, '추가개선내역']];
+// 확장자 → 심사위원 화면에 보이는 파일 종류
+const FILE_TYPES = [[/^pdf$/, 'PDF'], [/^(pptx?|key)$/, 'PPT'], [/^docx?$/, 'Word'], [/^hwpx?$/, '한글'], [/^(xlsx?|csv|tsv)$/, '엑셀'],
+  [/^(mp4|mov|avi|mkv|webm|wmv|m4v)$/, '영상'], [/^(zip|7z|rar)$/, '압축'], [/^json$/, 'JSON'], [/^(png|jpe?g|gif|webp)$/, '이미지'],
+  [/^(txt|log|md)$/, '텍스트'], [/^(js|gs|py|html?)$/, '코드']];
 function fileLabel(qLabel, name) {
+  const ext = ((String(name || '').match(/\.([A-Za-z0-9]{1,5})$/) || [])[1] || '').toLowerCase();
+  const type = (FILE_TYPES.find(([re]) => re.test(ext)) || [])[1];
   let stem = String(name || '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/\s+-\s+[^-]{1,40}$/, '').replace(/\d{6,}/g, '').trim();
   if (!stem) return qLabel;
   const parts = stem.split('_').map((s) => s.trim()).filter(Boolean);
   // 파일명 규칙(분야_학과_이름_주제_서류명)을 지킨 파일은 마지막 칸(서류명)만
   if (parts.length >= 5 && /^(아이디어|해커톤|poc)$/i.test(parts[0])) stem = parts.slice(4).join('_');
-  return str(`${qLabel}: ${stem}`, 60);
+  return str(`${qLabel}: ${str(stem, 50)}${type ? ` [${type}]` : ''}`, 90);
 }
 function normalizeLaterRecord(rec) {
   const col = (prefix) => { const k = Object.keys(rec).find((h) => h.replace(/\s/g, '').startsWith(prefix)); return k ? String(rec[k] ?? '').trim() : ''; };
@@ -435,7 +443,7 @@ function buildLaterPlan(records, rid, includeLate) {
       for (const f of r.files) {
         if (claimed.has(f.q) || links.some((l) => l.url === f.url)) continue;
         qs.add(f.q);
-        links.push({ label: r === last ? f.label : str(`(이전 제출 ${kstLabel(r.at)}) ${f.label}`, 60), url: f.url, round: rid });
+        links.push({ label: r === last ? f.label : str(`(이전 제출 ${kstLabel(r.at)}) ${f.label}`, 90), url: f.url, round: rid });
       }
       qs.forEach((q) => claimed.add(q));
     }
@@ -697,6 +705,33 @@ async function handle(req, res) {
     res.end(buf);
   });
 }
+
+// ----- 마감 후 자동 동기화 -----
+// 둘째 이후 심사 구분에 구글 폼 연결(FORM_SYNC_URL_<ID>)과 마감 시각(IMPORT_DEADLINE_<ID>)이 있으면,
+// 마감 시각부터 24시간 동안 AUTO_SYNC_MINUTES(기본 10분)마다 응답을 불러와 자동 연결되는 파일 링크만 덧붙인다.
+// 기존 링크는 지우지 않고, 마감 후 제출·자동 연결 안 된 응답은 반영하지 않는다(관리자 화면에서 직접 처리).
+const AUTO_SYNC_MIN = Math.max(1, Number(process.env.AUTO_SYNC_MINUTES || 10));
+const autoSync = {};
+function autoSyncWindow(rid) {
+  if (roundIndex(rid) <= 0) return null;
+  const src = importSource(rid);
+  const dl = src.url && src.key && src.deadline ? new Date(src.deadline).getTime() : NaN;
+  return Number.isNaN(dl) ? null : { from: dl, to: dl + 24 * 3600e3 };
+}
+async function runAutoSync() {
+  for (const r of db.settings.rounds) {
+    const w = autoSyncWindow(r.id);
+    if (!w || Date.now() < w.from || Date.now() > w.to) continue;
+    try {
+      const plan = buildImportPlan(await fetchFormRecords(r.id), false, r.id);
+      const res = applyImportPlan(plan, [], {});
+      autoSync[r.id] = { at: new Date().toISOString(), updated: res.updated, unmatched: plan.unmatched.length, missing: plan.missing.length, late: plan.late };
+      if (res.updated) { addLog('system', 'auto-import', `${r.id} 구글 폼 자동 동기화: 파일 추가 ${res.updated}건`); save(); }
+    } catch (e) { autoSync[r.id] = { at: new Date().toISOString(), error: e.message }; }
+  }
+}
+setInterval(() => runAutoSync().catch(() => {}), AUTO_SYNC_MIN * 60e3);
+setTimeout(() => runAutoSync().catch(() => {}), 20e3);
 
 if (seeded) { addLog('system', 'seed', `${seeded}건`); save(); console.log(`seed/entries.json에서 출품작 ${seeded}건을 등록했습니다.`); }
 

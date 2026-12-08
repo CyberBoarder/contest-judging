@@ -32,7 +32,7 @@ $('#login-form').onsubmit = async (ev) => {
 
 async function refresh() {
   state = await api('/api/admin/state');
-  if (!dirty) rows = state.entries.map((e) => ({ ...e, targets: { ...e.targets } }));
+  if (!dirty) { rows = state.entries.map((e) => ({ ...e, targets: { ...e.targets } })); baseLinks = new Map(state.entries.map((e) => [e.id, new Set((e.links || []).map((l) => l.url))])); }
   if (!roundsDirty) roundRows = rounds().map((r) => ({ ...r }));
   if (!roundOf(statusRound)) statusRound = rounds()[0]?.id;
   if (!roundOf(resultRound)) resultRound = rounds()[0]?.id;
@@ -125,8 +125,22 @@ function renderEntries() {
   });
 }
 $('#add-row').onclick = () => { rows.push({ id: 0, level: 'L2', title: '', leader: '', dept: '', advisor: '', links: [], targets: newTargets(), order: '', note: '' }); dirty = true; renderEntries(); };
+// 화면을 연 뒤 서버에 새로 붙은 링크(자동 동기화 등)는 저장할 때 지우지 않고 그대로 둠
+let baseLinks = new Map();
+async function keepNewLinks() {
+  const now = await api('/api/admin/state');
+  let kept = 0;
+  for (const r of rows) {
+    const sv = now.entries.find((e) => e.id === r.id); if (!sv) continue;
+    const base = baseLinks.get(r.id) || new Set();
+    for (const l of sv.links || []) if (!base.has(l.url) && !(r.links || []).some((x) => x.url === l.url)) { r.links = [...(r.links || []), l]; kept++; }
+  }
+  return kept;
+}
 $('#save-entries').onclick = async () => {
   try {
+    const kept = await keepNewLinks();
+    if (kept) alert(`화면을 연 뒤 새로 들어온 자료 링크 ${kept}개를 함께 저장합니다(지우지 않음).`);
     const r = await api('/api/admin/entries', { method: 'PUT', body: JSON.stringify({ entries: rows }) });
     dirty = false; await refresh(); alert(`저장했습니다 (${r.entries.length}건).`);
   } catch (e) { alert(e.message); }
@@ -168,7 +182,8 @@ function renderImportHint() {
     + (isFirst
       ? ' 같은 분야·같은 대표자의 중복 제출은 마지막 제출본 1건으로 묶고, 이미 등록된 출품작은 새 파일 링크만 덧붙입니다.'
       : ' 이 심사 대상 출품작에 분야·대표자(또는 결과물명)로 연결해 파일 링크를 이 심사 구분 자료로 붙입니다. 새 출품작은 만들지 않으며, 자동 연결되지 않은 응답은 미리보기에서 직접 연결할 수 있습니다.')
-    + (c.deadline ? ` 마감 기준: ${esc(fmtAt(c.deadline))}` : '');
+    + (c.deadline ? ` 마감 기준: ${esc(fmtAt(c.deadline))}` : '')
+    + (c.auto ? `<br><b>자동 동기화</b>: ${esc(fmtAt(c.auto.from))}부터 ${esc(fmtAt(c.auto.to))}까지 ${c.auto.every}분마다 자동 연결되는 파일 링크만 덧붙임(마감 후 제출·연결 안 된 응답은 여기서 직접 처리). ${c.auto.last ? (c.auto.last.error ? `<span class="text-rose-600">마지막 시도 ${esc(fmtAt(c.auto.last.at))}: ${esc(c.auto.last.error)}</span>` : `마지막 동기화 ${esc(fmtAt(c.auto.last.at))}: 파일 추가 ${c.auto.last.updated}건, 연결 안 됨 ${c.auto.last.unmatched}건, 미제출 ${c.auto.last.missing}팀`) : '아직 실행 전'}` : '');
 }
 async function runImportPreview(req) {
   if (entryRound === 'ALL') return alert('심사 구분을 먼저 고르세요.');

@@ -64,6 +64,7 @@ $('#change-btn').onclick = openLogin;
 
 // ---------- 데이터 ----------
 async function load() {
+  if (!META.rounds.length) { try { META = await api('/api/meta'); } catch {} }
   try { sheet = await api(`/api/judge/sheet?round=${encodeURIComponent(auth.round)}`); }
   catch (e) {
     if (e.status === 401) { auth = null; store.set('auth', null); return openLogin(); }
@@ -135,16 +136,6 @@ function renderDetail() {
   st.verify = st.verify || {}; st.verify.notes = st.verify.notes || {};
   const idx = visible().filter((x) => x.level === e.level).findIndex((x) => x.id === e.id) + 1;
 
-  // 자료 링크를 심사 구분별로 묶음(round 없는 링크 = 첫 심사 구분). 지금 심사 구분 자료를 먼저, 이전 심사 자료는 참고로
-  const btn = (l, sub) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="inline-flex items-center px-3 py-1.5 rounded-lg border text-xs font-semibold ${sub ? 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100' : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}">${esc(l.label)} ↗</a>`;
-  const rIdx = META.rounds.findIndex((r) => r.id === round.id);
-  const lr = (l) => (l.round && META.rounds.some((r) => r.id === l.round) ? l.round : META.rounds[0]?.id);
-  const groups = META.rounds.map((r, i) => [r, i, (e.links || []).filter((l) => lr(l) === r.id)])
-    .filter(([, i, ls]) => ls.length && (rIdx < 0 || i <= rIdx))
-    .sort((a, b) => (b[0].id === round.id) - (a[0].id === round.id) || b[1] - a[1]);
-  const links = groups.length > 1 || (groups.length === 1 && groups[0][0].id !== round.id)
-    ? groups.map(([r, , ls]) => `<div class="w-full space-y-1"><p class="text-[11px] font-semibold ${r.id === round.id ? 'text-indigo-700' : 'text-slate-500'}">${esc(r.name)} 자료${r.id === round.id ? '' : ' (참고)'}</p><div class="flex flex-wrap gap-2">${ls.map((l) => btn(l, r.id !== round.id)).join(' ')}</div></div>`).join('')
-    : (groups[0]?.[2] || []).map((l) => btn(l, false)).join(' ') || '<span class="text-xs text-slate-400">등록된 자료 링크 없음</span>';
 
   const itemRows = items.map((it) => {
     const val = st.scores[it.key] ?? '';
@@ -221,7 +212,7 @@ function renderDetail() {
         <span>학과 <b class="text-slate-800">${esc(e.dept)}</b></span>
         ${e.advisor ? `<span>지도교수 <b class="text-slate-800">${esc(e.advisor)}</b></span>` : ''}
       </div>
-      <div class="flex flex-wrap gap-2 pt-1">${links}</div>
+      <div id="links-box" class="pt-1">${linksHtml(e, round)}</div>
       ${e.note ? `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3">${esc(e.note)}</p>` : ''}
     </div>
   </section>
@@ -262,6 +253,7 @@ function renderDetail() {
   </section>`;
 
   $('#detail').querySelectorAll('[data-go]').forEach((b) => b.onclick = () => select(Number(b.dataset.go)));
+  renderGuide();
   if (locked) { updateSaving(st); return; }
   bindEditor(e, items, verify, st);
 }
@@ -289,7 +281,7 @@ function updateSaving(st) {
 
 function bindEditor(e, items, verify, st) {
   const key = draftKey(e.id);
-  const persist = () => { Object.assign(st, collect(items, st)); store.draft(key, st); renderListIconsOnly(); };
+  const persist = () => { Object.assign(st, collect(items, st)); store.draft(key, st); renderListIconsOnly(); if (guideOpen && guideTab === 'sheet') renderGuide(); };
   const recalc = () => {
     const t = items.reduce((a, it) => a + (Number(document.querySelector(`[data-score="${it.key}"]`).value) || 0), 0);
     $('#total').textContent = t; if ($('#total-bar')) $('#total-bar').textContent = t;
@@ -376,6 +368,187 @@ function renderListIconsOnly() {
     if (st === 'draft') span.innerHTML = '<span class="text-amber-500">◐</span>';
   });
 }
+
+// ---------- 제출 자료 표시 ----------
+// 링크 이름 "문항: 파일 이름 [종류]"을 문항별로 묶어 무슨 자료인지 바로 보이게 함
+const LINK_CATS = [
+  ['발표자료', '발표 자료', '현장 발표에 쓰는 슬라이드'],
+  ['보완기획안', '보완 기획안', '1차 심사 의견을 반영한 기획안 [양식 2]'],
+  ['제출양식', '제출 양식', '결과보고서 · 처리시간 측정 기록표 · 테스트 결과표 · 계정 활용 내역서 등'],
+  ['시연영상', '시연영상', '작동 장면 녹화 · 작동 검증 판단 자료'],
+  ['자동화결과물', '자동화 결과물', '실행파일 · 워크플로 · 실행로그 · 측정 원자료'],
+  ['추가개선내역', '추가 개선 내역', '수업 종료 후 추가 개선 · 현장검증 자료(PoC)'],
+  ['대용량 링크', '대용량 공유 링크', '용량이 커서 드라이브 링크로 낸 자료(영상 등)'],
+];
+const VERIFY_DOC = /테스트|처리시간|실행로그|로그|결과보고서|측정|시연/;
+function parseLink(l) {
+  let label = String(l.label || '자료'), old = '', type = '';
+  const m = label.match(/^\(이전 제출 ([^)]*)\)\s*/); if (m) { old = m[1]; label = label.slice(m[0].length); }
+  const t = label.match(/\s*\[([^\]]{1,8})\]$/); if (t) { type = t[1]; label = label.slice(0, t.index); }
+  const c = label.match(/^([^:]{1,20}):\s*(.+)$/);
+  const base = c ? c[1].trim() : label.replace(/\s*\d+$/, '').trim();
+  const cat = LINK_CATS.find(([k]) => k === base);
+  const num = label.match(/\s(\d+)$/);
+  const name = cat ? (c ? c[2].trim() : num ? `파일 ${num[1]}` : cat[1]) : label;
+  return { cat: cat ? cat[0] : null, name, type, old, url: l.url };
+}
+const TYPE_CLS = { PDF: 'bg-rose-100 text-rose-700', PPT: 'bg-orange-100 text-orange-700', 영상: 'bg-violet-100 text-violet-700', 엑셀: 'bg-emerald-100 text-emerald-700', Word: 'bg-sky-100 text-sky-700', 한글: 'bg-sky-100 text-sky-700' };
+function linkBtn(p, verifyLv, ref) {
+  const hint = verifyLv && !ref && (p.cat === '시연영상' || VERIFY_DOC.test(p.name));
+  return `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${ref ? 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100' : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-50'} ${p.old ? 'opacity-60' : ''}">
+    ${p.type ? `<span class="px-1 rounded text-[10px] font-bold ${TYPE_CLS[p.type] || 'bg-slate-100 text-slate-600'}">${esc(p.type)}</span>` : ''}<span>${esc(p.name)}</span>${p.old ? `<span class="text-[10px] font-normal text-slate-500">이전 제출 ${esc(p.old)}</span>` : ''}${hint ? '<span class="text-[10px] font-bold text-emerald-700">검증 참고</span>' : ''}<span class="text-slate-400">↗</span></a>`;
+}
+function linksHtml(e, round) {
+  const rIdx = META.rounds.findIndex((r) => r.id === round.id);
+  const lr = (l) => (l.round && META.rounds.some((r) => r.id === l.round) ? l.round : META.rounds[0]?.id);
+  const verifyLv = needsVerify(e.level, round);
+  const mine = (e.links || []).filter((l) => lr(l) === round.id).map(parseLink);
+  let html = '';
+  if (mine.length) {
+    const groups = [...LINK_CATS.map(([k, n, d]) => [k, n, d, mine.filter((p) => p.cat === k)]), [null, '기타 자료', '', mine.filter((p) => !p.cat)]].filter((g) => g[3].length);
+    html += `<p class="text-xs font-bold text-slate-700 mb-2">${esc(round.name)} 제출 자료 <span class="font-normal text-slate-400">${mine.length}개 · 누르면 새 창으로 열림</span></p>
+    <div class="rounded-lg border border-slate-200 divide-y divide-slate-100">${groups.map(([, n, d, ps]) => `<div class="p-2.5 grid grid-cols-1 lg:grid-cols-12 gap-2 items-start">
+      <div class="lg:col-span-3"><p class="text-xs font-bold text-slate-800">${esc(n)}</p>${d ? `<p class="text-[11px] text-slate-500 leading-snug">${esc(d)}</p>` : ''}</div>
+      <div class="lg:col-span-9 flex flex-wrap gap-1.5">${ps.map((p) => linkBtn(p, verifyLv, false)).join('')}</div></div>`).join('')}</div>`;
+  } else if (rIdx > 0) {
+    html += `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">${esc(round.name)} 제출 자료가 아직 없습니다. 제출 마감 후 자동으로 표시됩니다(1분마다 확인).</p>`;
+  } else html += '<p class="text-xs text-slate-400">등록된 자료 링크 없음</p>';
+  const prev = META.rounds.map((r, i) => [r, i]).filter(([r, i]) => r.id !== round.id && (rIdx < 0 || i < rIdx))
+    .map(([r]) => [r, (e.links || []).filter((l) => lr(l) === r.id)]).filter(([, ls]) => ls.length);
+  for (const [r, ls] of prev) html += `<details class="mt-2"><summary class="text-xs font-semibold text-slate-500 cursor-pointer">${esc(r.name)} 자료(참고) ${ls.length}개</summary><div class="flex flex-wrap gap-1.5 mt-2">${ls.map((l) => linkBtn({ ...parseLink(l), name: l.label, type: '' }, false, true)).join('')}</div></details>`;
+  return html;
+}
+
+// ---------- 자료·제출 상태 자동 갱신(1분마다) ----------
+async function refreshSheet() {
+  if (!auth || !sheet.round || document.visibilityState !== 'visible') return;
+  let s; try { s = await api(`/api/judge/sheet?round=${encodeURIComponent(auth.round)}`); } catch { return; }
+  const sig = (x) => JSON.stringify(x.entries.map((e) => [e.id, e.order]));
+  const lsig = (x) => JSON.stringify(x.entries.map((e) => e.links));
+  const msig = (x) => JSON.stringify(Object.keys(x.mine).sort());
+  const typing = document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+  if (sig(s) !== sig(sheet) || (msig(s) !== msig(sheet) && !typing)) { sheet = s; renderHeader(); renderList(); return; }
+  if (lsig(s) !== lsig(sheet)) {
+    sheet.entries = s.entries;
+    const e = sheet.entries.find((x) => x.id === currentId);
+    if (e && $('#links-box')) $('#links-box').innerHTML = linksHtml(e, sheet.round);
+  }
+}
+setInterval(refreshSheet, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshSheet(); });
+
+// ---------- 오른쪽 안내 패널 ----------
+const GUIDE = window.GUIDE || {};
+const GTABS = [['time', '타임테이블'], ['criteria', '평가 기준'], ['sheet', '내 평가표'], ['notice', '진행 안내']];
+let guideOpen = store.draft('guideOpen');
+if (guideOpen === null) guideOpen = window.innerWidth >= 1500;
+let guideTab = store.draft('guideTab') || 'time';
+let guideLevel = null;
+const toMin = (s) => { const [h, m] = String(s).split(':').map(Number); return h * 60 + m; };
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const SHORT = { problem: '문제', creative: '창의', impl: '구현', effect: '효과', feasible: '실현', account: '계정' };
+function setGuide(open) {
+  guideOpen = open; store.draft('guideOpen', open);
+  $('#guide').classList.toggle('hidden', !open);
+  $('#guide-btn').textContent = open ? '안내 패널 닫기 ◂' : '타임테이블·평가 기준·평가표 ▸';
+  renderGuide();
+}
+$('#guide-btn').onclick = () => setGuide(!guideOpen);
+$('#guide-close').onclick = () => setGuide(false);
+function goEntry(id) {
+  if (!visible().some((x) => x.id === id)) { auth.level = 'ALL'; store.set('auth', auth); renderHeader(); }
+  select(id);
+  if (window.innerWidth < 768) setGuide(false);
+}
+function renderGuide() {
+  if (!guideOpen || !sheet.round) return;
+  $('#guide-tabs').innerHTML = GTABS.map(([k, l]) => `<button class="tab ${guideTab === k ? 'on' : ''}" data-g="${k}">${l}</button>`).join('');
+  $('#guide-tabs').querySelectorAll('button').forEach((b) => b.onclick = () => { guideTab = b.dataset.g; store.draft('guideTab', guideTab); renderGuide(); });
+  const body = { time: guideTime, criteria: guideCriteria, sheet: guideSheet, notice: guideNotice }[guideTab] || guideTime;
+  $('#guide-body').innerHTML = body();
+  $('#guide-body').querySelectorAll('[data-pick]').forEach((el) => el.onclick = () => goEntry(Number(el.dataset.pick)));
+  $('#guide-body').querySelectorAll('[data-lv]').forEach((el) => el.onclick = () => { guideLevel = el.dataset.lv; renderGuide(); });
+}
+const stIcon = (e) => ({ done: '<span class="text-emerald-600">●</span>', recuse: '<span class="text-slate-400">⊘</span>', draft: '<span class="text-amber-500">◐</span>', none: '<span class="text-slate-300">○</span>' }[statusOf(e)]);
+function guideTime() {
+  const g = GUIDE[auth.round];
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const now = g && today === g.date ? d.getHours() * 60 + d.getMinutes() : -1;
+  if (!g) return `<p class="text-slate-500">이 심사 구분의 일정 정보가 없습니다.</p>`;
+  let html = `<p class="text-xs text-slate-500 mb-2">${esc(g.date)} · ${esc(g.place)}<br>팀당 ${g.slotMin}분(발표 3분 + 질의응답 1분 + 교대 1분) · 팀을 누르면 그 팀 심사표로 이동</p>`;
+  for (const b of g.schedule) {
+    const on = now >= toMin(b.from) && now < toMin(b.to);
+    html += `<div class="mt-2 rounded-lg ${on ? 'bg-amber-50 border border-amber-300' : 'bg-slate-50 border border-slate-200'} px-3 py-2 flex justify-between gap-2"><b class="text-slate-800">${esc(b.title)}</b><span class="text-xs text-slate-500 whitespace-nowrap">${b.from} ~ ${b.to}${on ? ' · 지금' : ''}</span></div>`;
+    if (!b.level) continue;
+    const list = sheet.entries.filter((e) => e.level === b.level);
+    html += `<div class="mt-1 divide-y divide-slate-100">${list.map((e, i) => {
+      const s = toMin(b.from) + g.slotMin * i, live = now >= s && now < s + g.slotMin;
+      return `<button data-pick="${e.id}" class="w-full text-left px-2 py-1.5 flex gap-2 items-start hover:bg-indigo-50 ${e.id === currentId ? 'bg-indigo-50 border-l-4 border-indigo-500' : 'border-l-4 border-transparent'}">
+        <span class="text-[11px] text-slate-500 w-[4.6rem] flex-shrink-0 pt-0.5">${hhmm(s)}~${hhmm(s + g.slotMin)}</span>
+        <span class="w-4 flex-shrink-0">${stIcon(e)}</span>
+        <span class="min-w-0 text-xs"><b>${i + 1}. ${esc(e.leader)}</b>${live ? ' <b class="text-amber-600">발표 중</b>' : ''}<br><span class="text-slate-500">${esc(e.title)}</span></span></button>`;
+    }).join('')}</div>`;
+  }
+  return html;
+}
+function guideCriteria() {
+  const round = sheet.round;
+  const levels = Object.values(LEVELS).filter((l) => sheet.entries.some((e) => e.level === l.code));
+  const cur = sheet.entries.find((x) => x.id === currentId);
+  const lv = LEVELS[guideLevel && levels.some((l) => l.code === guideLevel) ? guideLevel : cur?.level || levels[0]?.code];
+  if (!lv) return '<p class="text-slate-500">대상 출품작이 없습니다.</p>';
+  const items = itemsFor(lv.code, round);
+  const verify = needsVerify(lv.code, round);
+  const tie = (window.CRITERIA.TIE_BREAK[lv.code] || []).map((k) => items.find((it) => it.key === k)?.label).filter(Boolean);
+  return `<div class="flex gap-1 mb-3">${levels.map((l) => `<button data-lv="${l.code}" class="seg ${l.code === lv.code ? 'on' : ''}">${esc(l.short)}</button>`).join('')}</div>
+  <p class="text-xs text-indigo-700 bg-indigo-50 rounded-lg px-3 py-2 mb-2"><b>${esc(lv.name)}</b>: ${esc(lv.desc)}</p>
+  <table class="w-full text-xs border border-slate-200"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-1.5 text-left">평가 항목</th><th class="p-1.5 w-10">배점</th></tr></thead><tbody class="divide-y divide-slate-100">
+  ${items.map((it) => `<tr class="align-top"><td class="p-1.5"><b>${esc(it.label)}</b><br><span class="text-slate-500">${esc(it.desc)}</span></td><td class="p-1.5 text-center font-bold">${it.max}</td></tr>`).join('')}
+  <tr class="bg-slate-50"><td class="p-1.5 font-bold">합계</td><td class="p-1.5 text-center font-bold">${items.reduce((a, it) => a + it.max, 0)}</td></tr></tbody></table>
+  ${verify ? `<p class="mt-3 text-xs font-bold text-slate-700">작동 검증 4개 항목 <span class="font-normal text-slate-500">(제출한 시연영상·테스트 결과표·실행로그로 판단)</span></p>
+  <ol class="mt-1 text-xs text-slate-600 list-decimal pl-5 space-y-0.5">${VERIFY_ITEMS.map((vi) => `<li><b>${esc(vi.label)}</b>: ${esc(vi.desc)}</li>`).join('')}</ol>
+  <p class="mt-1 text-xs text-rose-700">4개 모두 통과해야 "작동 검증 통과"이며, 통과한 출품작만 수상 대상입니다.</p>` : ''}
+  <p class="mt-3 text-xs font-bold text-slate-700">순위 결정</p>
+  <ul class="mt-1 text-xs text-slate-600 list-disc pl-5 space-y-0.5">
+    <li>${round.mode === 'award' ? `분야별 1·2·3등은 심사위원 평균 점수로 정합니다${round.basis === 'demo' ? '(1차 점수는 반영하지 않음)' : ''}.` : `분야별 고득점순 ${round.count}팀이 다음 심사에 진출합니다.`}</li>
+    ${tie.length ? `<li>동점 시: ${tie.map(esc).join(' → ')} 순으로 비교</li>` : ''}
+    <li>이해충돌 팀은 "회피"로 제출하며, 나머지 심사위원 점수의 평균으로 산정합니다.</li></ul>`;
+}
+function guideSheet() {
+  const round = sheet.round;
+  let html = '<p class="text-xs text-slate-500 mb-2">내가 입력한 점수(제출 ● · 임시 저장 ◐). 줄을 누르면 그 팀 심사표로 이동합니다.</p>';
+  for (const lv of Object.values(LEVELS)) {
+    const list = visible().filter((e) => e.level === lv.code);
+    if (!list.length) continue;
+    const items = itemsFor(lv.code, round), verify = needsVerify(lv.code, round);
+    let sum = 0, cnt = 0;
+    const rows = list.map((e, i) => {
+      const sub = sheet.mine[e.id], st = sub || store.draft(draftKey(e.id)) || null;
+      const sc = Object.fromEntries(Object.entries(st?.scores || {}).filter(([, x]) => x !== '' && x != null));
+      const filled = items.filter((it) => sc[it.key] != null).length;
+      const total = items.reduce((a, it) => a + (Number(sc[it.key]) || 0), 0);
+      if (sub && !sub.recuse) { sum += sub.total; cnt++; }
+      const v = verify && st?.verify ? (VERIFY_ITEMS.every((vi) => st.verify[vi.key] === true) ? '<b class="text-emerald-600">통과</b>' : VERIFY_ITEMS.some((vi) => st.verify[vi.key] === false) ? '<b class="text-rose-600">미통과</b>' : '-') : '-';
+      return `<tr data-pick="${e.id}" class="cursor-pointer hover:bg-indigo-50 ${e.id === currentId ? 'bg-indigo-50' : ''}">
+        <td class="p-1 text-center">${stIcon(e)}</td><td class="p-1 whitespace-nowrap">${i + 1}. ${esc(e.leader.length > 6 ? e.leader.slice(0, 6) + '…' : e.leader)}</td>
+        ${st?.recuse ? `<td colspan="${items.length + 1}" class="p-1 text-center text-slate-400">회피</td>` : `${items.map((it) => `<td class="p-1 text-center">${sc[it.key] ?? '<span class="text-slate-300">-</span>'}</td>`).join('')}<td class="p-1 text-center font-bold ${sub ? 'text-indigo-700' : 'text-amber-600'}">${filled ? total : '-'}</td>`}
+        ${verify ? `<td class="p-1 text-center">${st?.recuse ? '' : v}</td>` : ''}</tr>`;
+    }).join('');
+    html += `<p class="mt-3 mb-1 text-xs font-bold text-slate-700">${esc(lv.badge)} ${esc(lv.name)} <span class="font-normal text-slate-500">제출 ${list.filter((e) => sheet.mine[e.id]).length}/${list.length}${cnt ? ` · 내 평균 ${(sum / cnt).toFixed(1)}` : ''}</span></p>
+    <div class="overflow-x-auto"><table class="w-full text-[11px] border border-slate-200"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-1"></th><th class="p-1 text-left">팀</th>${items.map((it) => `<th class="p-1 font-semibold" title="${esc(it.label)}">${SHORT[it.key] || esc(it.label.slice(0, 2))}<br><span class="font-normal">${it.max}</span></th>`).join('')}<th class="p-1">합계</th>${verify ? '<th class="p-1">검증</th>' : ''}</tr></thead><tbody class="divide-y divide-slate-100">${rows}</tbody></table></div>`;
+  }
+  return html;
+}
+function guideNotice() {
+  const g = GUIDE[auth.round];
+  if (!g) return '<p class="text-slate-500">이 심사 구분의 진행 안내가 없습니다.</p>';
+  return `<p class="text-xs text-slate-500 mb-2">${esc(sheet.round.name)} · ${esc(g.date)} · ${esc(g.place)}</p>
+  <dl class="space-y-2">${g.notice.map(([k, v]) => `<div class="rounded-lg border border-slate-200 p-2.5"><dt class="text-xs font-bold text-indigo-700">${esc(k)}</dt><dd class="text-xs text-slate-700 mt-0.5 leading-relaxed">${esc(v)}</dd></div>`).join('')}</dl>`;
+}
+setInterval(() => { if (guideOpen && guideTab === 'time') renderGuide(); }, 30000);
+$('#guide').classList.toggle('hidden', !guideOpen);
+$('#guide-btn').textContent = guideOpen ? '안내 패널 닫기 ◂' : '타임테이블·평가 기준·평가표 ▸';
 
 // ---------- 시작 ----------
 if (auth) load(); else openLogin();
