@@ -190,7 +190,23 @@ function renderDetail() {
   </section>`;
 
   const total = items.reduce((a, it) => a + (Number(st.scores[it.key]) || 0), 0);
-  $('#detail').innerHTML = `
+  // 발표 순서대로 넘기는 이동 막대 (화면 위에 고정)
+  const seq = visible(), pos = seq.findIndex((x) => x.id === e.id);
+  const prev = seq[pos - 1], next = seq[pos + 1];
+  const lvList = seq.filter((x) => x.level === e.level);
+  const navBtn = (x, label) => x
+    ? `<button data-go="${x.id}" class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold hover:bg-slate-50 whitespace-nowrap" title="${esc(x.title)}">${label}</button>`
+    : `<span class="px-3 py-2 text-sm text-slate-300 whitespace-nowrap">${label}</span>`;
+  const stateText = locked ? (sub.recuse ? '<b class="text-slate-500">회피 제출</b>' : `<b class="text-emerald-600">제출 완료 ${sub.total}점</b>`) : `<span class="text-slate-500">현재 총점 <b id="total-bar" class="text-indigo-700">${total}</b> / 100</span>`;
+  const nav = `<div class="sticky top-[7.25rem] z-40 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-2 bg-slate-100/95 backdrop-blur border-b border-slate-200 flex items-center gap-2">
+    ${navBtn(prev, '◀ 이전 팀')}
+    <div class="flex-1 min-w-0 text-center leading-tight">
+      <p class="text-xs font-bold text-indigo-700">${lv.badge} ${lv.name} · 발표 ${idx} / ${lvList.length}</p>
+      <p class="text-sm font-semibold text-slate-800 truncate">${esc(e.title)} <span class="text-slate-400 font-normal">(${esc(e.leader)})</span> · ${stateText}</p>
+    </div>
+    ${navBtn(next, '다음 팀 ▶')}
+  </div>`;
+  $('#detail').innerHTML = `${nav}
   ${locked ? `<div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm font-semibold">${sub.recuse ? '회피로 제출한 심사표입니다.' : `제출 완료된 심사표입니다 (${sub.total}점).`} ${new Date(sub.submittedAt).toLocaleString('ko-KR')} 제출 · 수정은 사업단에 제출 취소 요청</div>` : ''}
   <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
     <div class="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
@@ -245,6 +261,7 @@ function renderDetail() {
     </div>
   </section>`;
 
+  $('#detail').querySelectorAll('[data-go]').forEach((b) => b.onclick = () => select(Number(b.dataset.go)));
   if (locked) { updateSaving(st); return; }
   bindEditor(e, items, verify, st);
 }
@@ -273,7 +290,22 @@ function updateSaving(st) {
 function bindEditor(e, items, verify, st) {
   const key = draftKey(e.id);
   const persist = () => { Object.assign(st, collect(items, st)); store.draft(key, st); renderListIconsOnly(); };
-  const recalc = () => { $('#total').textContent = items.reduce((a, it) => a + (Number(document.querySelector(`[data-score="${it.key}"]`).value) || 0), 0); };
+  const recalc = () => {
+    const t = items.reduce((a, it) => a + (Number(document.querySelector(`[data-score="${it.key}"]`).value) || 0), 0);
+    $('#total').textContent = t; if ($('#total-bar')) $('#total-bar').textContent = t;
+  };
+
+  // 점수 칸: 누르면 전체 선택, Enter = 다음 항목(마지막 항목에서는 제출 버튼)
+  const scoreInputs = [...document.querySelectorAll('[data-score]')];
+  scoreInputs.forEach((inp, i) => {
+    inp.addEventListener('focus', () => inp.select());
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      const nx = scoreInputs[i + 1];
+      if (nx) nx.focus(); else $('#submit').focus();
+    });
+  });
 
   document.querySelectorAll('[data-score]').forEach((inp) => {
     const it = items.find((x) => x.key === inp.dataset.score);
@@ -323,7 +355,9 @@ function bindEditor(e, items, verify, st) {
         const r = await api('/api/judge/submit', { method: 'POST', body: JSON.stringify({ round: auth.round, entryId: e.id, ...d, verify: { ...d.verify, ...pickState(st.verify) } }) });
         sheet.mine[e.id] = r.submission; store.draft(key, null);
         $('#confirm-modal').classList.add('hidden');
-        const next = visible().find((x) => !sheet.mine[x.id]);
+        // 다음 발표 팀(지금 팀 뒤에서 아직 안 낸 첫 팀, 없으면 앞쪽에서 남은 팀)
+        const seq = visible(), at = seq.findIndex((x) => x.id === e.id);
+        const next = [...seq.slice(at + 1), ...seq.slice(0, at)].find((x) => !sheet.mine[x.id]);
         renderHeader();
         if (next) select(next.id); else { renderList(); alert('선택한 분야의 심사표를 모두 제출했습니다. 감사합니다.'); }
       } catch (err) { alert(err.message); }

@@ -261,23 +261,41 @@ async function renderResults() {
     if (!list.length) { html += `<div class="bg-white rounded-xl border border-slate-200 p-4 text-sm"><b>${lv.badge} ${lv.name}</b> <span class="text-slate-400 ml-2">대상 출품작 없음 (적격 출품작이 없으면 해당 부문 미선정)</span></div>`; continue; }
     const items = itemsFor(lv.code, round);
     const verify = needsVerify(lv.code, round);
-    html += `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto"><div class="px-4 py-2.5 border-b font-bold text-sm">${lv.badge} ${lv.name} <span class="ml-2 text-xs font-normal text-slate-400">${esc(lv.desc)}</span></div>
-    <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2">순위</th><th class="p-2 text-left">결과물명(대표자)</th><th class="p-2">위원별 점수</th>${items.map((it) => `<th class="p-2">${esc(it.label)}<br><span class="font-normal">평균/${it.max}</span></th>`).join('')}<th class="p-2">평균</th>${verify ? '<th class="p-2">작동 검증</th>' : ''}<th class="p-2">결과</th></tr></thead><tbody class="divide-y divide-slate-100">
-    ${list.map((r) => `<tr class="${/진출|등/.test(r.result) ? 'bg-emerald-50/60' : ''}"><td class="p-2 text-center font-bold">${r.rank ?? '-'}</td><td class="p-2">${esc(r.title)} <span class="text-slate-400">(${esc(r.leader)})</span></td>
-      <td class="p-2 text-center whitespace-nowrap">${r.judges.map((j) => `<span class="inline-block px-1.5 rounded bg-slate-100 mr-1"><span class="text-slate-500">${esc(j.judge)}</span> <b>${j.recuse ? '회피' : j.total}</b></span>`).join('') || '-'}${r.judges.length ? ` <button data-detail="${r.id}" class="text-[11px] text-indigo-600 underline">상세</button>` : ''}</td>
+    // 심사위원별 총점을 열로 보여 줌(명단 순서 + 명단 밖 제출자)
+    const judges = [...new Set([...(state.settings.judges || []), ...list.flatMap((r) => r.judges.map((j) => j.judge))])];
+    const need = list.length * judges.length;
+    const got = list.reduce((a, r) => a + r.judges.length, 0);
+    const jCell = (r, name) => {
+      const j = r.judges.find((x) => x.judge === name);
+      if (!j) return '<td class="p-2 text-center text-slate-300">-</td>';
+      return `<td class="p-2 text-center ${j.recuse ? 'text-slate-400' : 'font-semibold'}">${j.recuse ? '회피' : j.total}</td>`;
+    };
+    const cols = 4 + judges.length + items.length + (verify ? 1 : 0);
+    html += `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto"><div class="px-4 py-2.5 border-b font-bold text-sm flex flex-wrap items-center gap-2">${lv.badge} ${lv.name}
+      <span class="text-xs font-semibold px-2 py-0.5 rounded-full ${got >= need && need ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">채점 ${got} / ${need}${got >= need && need ? ' · 전원 제출 완료' : ''}</span>
+      <span class="text-xs font-normal text-slate-400">평균 점수 높은 순 · 동점 시 세부 항목 순</span></div>
+    <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2">순위</th><th class="p-2 text-left">결과물명(대표자)</th><th class="p-2 bg-indigo-50 text-indigo-700">평균</th>${judges.map((j) => `<th class="p-2 whitespace-nowrap">${esc(j)}</th>`).join('')}${items.map((it) => `<th class="p-2">${esc(it.label)}<br><span class="font-normal">평균/${it.max}</span></th>`).join('')}${verify ? '<th class="p-2">작동 검증</th>' : ''}<th class="p-2">결과</th></tr></thead><tbody class="divide-y divide-slate-100">
+    ${list.map((r) => `<tr class="${/진출|등/.test(r.result) ? 'bg-emerald-50/60' : ''}"><td class="p-2 text-center font-bold">${r.rank ?? '-'}</td><td class="p-2">${esc(r.title)} <span class="text-slate-400">(${esc(r.leader)})</span>${r.judges.length ? ` <button data-detail="${r.id}" class="text-[11px] text-indigo-600 underline whitespace-nowrap">상세</button>` : ''}</td>
+      <td class="p-2 text-center font-bold text-indigo-700 bg-indigo-50/50">${r.average == null ? '-' : r.average.toFixed(2)}</td>
+      ${judges.map((j) => jCell(r, j)).join('')}
       ${items.map((it) => `<td class="p-2 text-center">${r.itemAvg[it.key] == null ? '-' : r.itemAvg[it.key].toFixed(1)}</td>`).join('')}
-      <td class="p-2 text-center font-bold text-indigo-700">${r.average == null ? '-' : r.average.toFixed(2)}</td>
       ${verify ? `<td class="p-2 text-center">${r.verify ? `${r.verify.passed ? '<b class="text-emerald-600">통과</b>' : '<b class="text-rose-600">미통과</b>'} (${r.verify.pass}/${r.verify.judged})` : '-'}</td>` : ''}
       <td class="p-2 text-center font-bold">${esc(r.result)}</td></tr>
-      ${r.judges.length ? `<tr data-detail-row="${r.id}" class="hidden bg-slate-50"><td></td><td colspan="${items.length + (verify ? 5 : 4)}" class="p-2">${judgeDetail(r, items, verify)}</td></tr>` : ''}`).join('')}</tbody></table></div>`;
+      ${r.judges.length ? `<tr data-detail-row="${r.id}" class="hidden bg-slate-50"><td></td><td colspan="${cols}" class="p-2">${judgeDetail(r, items, verify)}</td></tr>` : ''}`).join('')}</tbody></table></div>`;
   }
   $('#result-body').innerHTML = html;
-  $('#result-body').querySelectorAll('[data-detail]').forEach((b) => b.onclick = () => {
+  $('#result-body').querySelectorAll('[data-detail]').forEach((b) => {
     const row = $(`#result-body [data-detail-row="${b.dataset.detail}"]`);
-    const open = row.classList.toggle('hidden') === false;
-    b.textContent = open ? '접기' : '상세';
+    const show = (open) => { row.classList.toggle('hidden', !open); b.textContent = open ? '접기' : '상세'; };
+    if (openDetails.has(b.dataset.detail)) show(true);   // 자동 갱신 때 펼친 상세 유지
+    b.onclick = () => { const open = row.classList.contains('hidden'); open ? openDetails.add(b.dataset.detail) : openDetails.delete(b.dataset.detail); show(open); };
   });
 }
+var openDetails = new Set();
+// 심사 현황·결과 집계 탭을 보고 있으면 15초마다 자동 갱신
+setInterval(() => {
+  if ((tab === 'status' || tab === 'results') && document.visibilityState === 'visible' && $('#login').classList.contains('hidden')) refresh().catch(() => {});
+}, 15000);
 // 위원별 채점 상세 (항목 점수·총점·작동 검증·의견)
 function judgeDetail(r, items, verify) {
   const time = (t) => (t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
