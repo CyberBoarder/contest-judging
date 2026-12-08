@@ -47,12 +47,13 @@
           <button id="save-entries" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">저장</button>
         </div>
       </div>
-      <p class="text-xs text-slate-500">심사 구분 열의 체크 = 그 심사의 대상 출품작(첫 심사는 기본 체크, 이후 심사는 결과 집계의 "진출팀 지정" 또는 직접 체크). 자료 링크는 한 줄에 <code>이름|https://주소</code> 형식으로 적습니다. 저장해야 심사위원 화면에 반영됩니다.</p>
+      <div class="flex flex-wrap items-center gap-2 text-xs"><b class="text-slate-600">심사 구분</b><div id="entry-round" class="flex flex-wrap gap-1"></div></div>
+      <p class="text-xs text-slate-500">심사 구분을 고르면 그 심사의 대상 출품작과 그 심사에서 받은 자료 링크만 보입니다(링크 수정도 그 심사 자료만 바뀜). "전체"에서는 모든 출품작과 심사 구분별 링크 개수를 봅니다. 심사 구분 열의 체크 = 그 심사의 대상 출품작(첫 심사는 기본 체크, 이후 심사는 결과 집계의 "진출팀 지정" 또는 직접 체크). 자료 링크는 한 줄에 <code>이름|https://주소</code> 형식으로 적습니다. 저장해야 심사위원 화면에 반영됩니다.</p>
       <div class="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 text-xs">
         <div class="flex flex-wrap items-center gap-2">
-          <b class="text-indigo-800 mr-1">구글 폼 응답 불러오기</b>
+          <b id="imp-title" class="text-indigo-800 mr-1">구글 폼 응답 불러오기</b>
           <button id="imp-form" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold disabled:opacity-40">구글 폼에서 불러오기</button>
-          <label class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold hover:bg-slate-50 cursor-pointer">CSV 파일로 불러오기<input id="imp-csv" type="file" accept=".csv,text/csv" class="hidden"/></label>
+          <label id="imp-csv-label" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold hover:bg-slate-50 cursor-pointer">CSV 파일로 불러오기<input id="imp-csv" type="file" accept=".csv,text/csv" class="hidden"/></label>
           <label class="flex items-center gap-1 text-slate-600"><input id="imp-late" type="checkbox"/> 마감 후 제출도 포함</label>
         </div>
         <p id="imp-hint" class="text-slate-500"></p>

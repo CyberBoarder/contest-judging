@@ -18,6 +18,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const FORM_SYNC_URL = process.env.FORM_SYNC_URL || '';
 const FORM_SYNC_KEY = process.env.FORM_SYNC_KEY || '';
 const IMPORT_DEADLINE = process.env.IMPORT_DEADLINE || '2026-11-25T23:59:59+09:00';   // 이후 제출은 "마감 후"로 표시
+// 둘째 이후 심사 구분의 제출 폼은 심사 구분 ID를 붙인 변수로 따로 연결 (예: FORM_SYNC_URL_R2, IMPORT_DEADLINE_R2, 키는 FORM_SYNC_KEY_R2 없으면 FORM_SYNC_KEY)
 
 if (!JUDGE_CODE || !ADMIN_PASSWORD) {
   console.error('환경변수 JUDGE_CODE(심사위원 접속 코드)와 ADMIN_PASSWORD(관리자 비밀번호)를 지정하세요.');
@@ -109,7 +110,8 @@ function computeResults(rid) {
       }
       return {
         id: e.id, title: e.title, leader: e.leader, dept: e.dept,
-        judges: subs.map((s) => ({ judge: s.judge, total: s.recuse ? null : s.total, recuse: !!s.recuse })),
+        judges: subs.map((s) => ({ judge: s.judge, total: s.recuse ? null : s.total, recuse: !!s.recuse,
+          recuseReason: s.recuseReason || '', scores: s.scores || {}, verify: s.verify || null, comment: s.comment || '', submittedAt: s.submittedAt })),
         scoredCount: scored.length, recuseCount: subs.length - scored.length,
         average: avg((s) => s.total), itemAvg, verify,
       };
@@ -154,6 +156,15 @@ function resultsCsv(rid) {
 
 // ---------- 입력 검증 ----------
 const str = (v, n = 300) => String(v ?? '').trim().slice(0, n);
+// 자료 링크: { label, url, round? } — round가 없으면 첫 심사 구분 자료로 봄
+const MAX_LINKS = 40;
+function cleanLink(l) {
+  const out = { label: str(l?.label, 60) || '자료', url: str(l?.url, 1000) };
+  if (!/^https?:\/\//i.test(out.url)) return null;
+  if (l.round && getRound(l.round) && roundIndex(l.round) > 0) out.round = l.round;
+  return out;
+}
+const linkRound = (l) => (l.round && getRound(l.round) ? l.round : db.settings.rounds[0].id);
 function cleanEntry(e, i) {
   const level = ['L1', 'L2', 'L3'].includes(e.level) ? e.level : null;
   if (!level) throw new Error(`${i + 1}번째 출품작의 분야가 올바르지 않습니다.`);
@@ -163,9 +174,7 @@ function cleanEntry(e, i) {
     id: Number(e.id) || 0, level,
     title: str(e.title) || '(결과물명 미입력)', leader: str(e.leader, 80), dept: str(e.dept, 80),
     advisor: str(e.advisor, 80), note: str(e.note, 500),
-    links: (Array.isArray(e.links) ? e.links : []).slice(0, 20)
-      .map((l) => ({ label: str(l.label, 40) || '자료', url: str(l.url, 1000) }))
-      .filter((l) => /^https?:\/\//i.test(l.url)),
+    links: (Array.isArray(e.links) ? e.links : []).slice(0, MAX_LINKS).map(cleanLink).filter(Boolean),
     targets, order: Number(e.order) || 0,
   };
 }
@@ -279,15 +288,18 @@ function parseCsv(text) {
     else cur += ch;
   }
   if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
-  const head = rows.shift() || [];
+  // 같은 제목의 열(분야별 "발표 자료" 문항 등)은 뒤 열이 앞 열을 덮지 않도록 " (2)"를 붙임
+  const head = (rows.shift() || []).map((h, i, a) => { const n = a.slice(0, i).filter((x) => x === h).length; return n ? `${h} (${n + 1})` : h; });
   return rows.filter((r) => r.some((v) => v.trim())).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
 }
 function parseTime(v) {
-  const m = String(v || '').match(/(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?\s*(오전|오후)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/);
-  if (m) {   // 구글 시트 한국어 표기(KST): 2026. 11. 19 오후 12:47:06
+  // 구글 시트 한국어 표기(KST): 2026. 11. 19 오후 12:47:06 / 폼 응답 다운로드: 2026/12/02 9:36:25 오전 GMT+9
+  const m = String(v || '').match(/(\d{4})[./-]\s*(\d{1,2})[./-]\s*(\d{1,2})\.?\s*(오전|오후)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(오전|오후)?/);
+  if (m) {
     let h = Number(m[5]);
-    if (m[4] === '오후' && h < 12) h += 12;
-    if (m[4] === '오전' && h === 12) h = 0;
+    const ap = m[4] || m[8];
+    if (ap === '오후' && h < 12) h += 12;
+    if (ap === '오전' && h === 12) h = 0;
     return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], h - 9, +m[6], +(m[7] || 0)));
   }
   const d = v ? new Date(v) : null;
@@ -313,7 +325,7 @@ function normalizeRecord(rec) {
     .map((s) => s.replace(/[「」『』"']/g, '').replace(/^\s*지도\s*교수\s*[:：]?\s*/, '').split(/[\/,(]/)[0].replace(/\s*교수(님)?\s*$/, '').trim())
     .find((n) => n && n !== leader && !/\d/.test(n)) || '';
   const dept = col('대표자학과');
-  const urls = (s) => s.match(/https?:\/\/[^\s,]+/g) || [];
+  const urls = (s) => s.match(/https?:\/\/[^\s,;]+/g) || [];
   return {
     at: parseTime(col('타임스탬프')), level: lv[0], title, titleIsFile, leader,
     dept: /\d{6,}/.test(dept) ? '' : str(dept, 80),   // 학과 칸에 학번을 적은 경우 버림
@@ -322,12 +334,29 @@ function normalizeRecord(rec) {
   };
 }
 
-async function fetchFormRecords() {
-  if (!FORM_SYNC_URL || !FORM_SYNC_KEY) throw new Error('서버에 FORM_SYNC_URL·FORM_SYNC_KEY가 설정되지 않았습니다. "CSV 파일로 불러오기"를 사용하세요.');
-  const u = new URL(FORM_SYNC_URL);
-  u.searchParams.set('key', FORM_SYNC_KEY);
+// 심사 구분별 폼 연결 설정. 첫 심사 구분은 FORM_SYNC_URL·IMPORT_DEADLINE, 이후는 변수 이름 끝에 _심사구분ID
+function importSource(rid) {
+  const first = roundIndex(rid) <= 0;
+  const sfx = first ? '' : `_${rid}`;
+  return {
+    url: process.env[`FORM_SYNC_URL${sfx}`] || (first ? FORM_SYNC_URL : ''),
+    key: process.env[`FORM_SYNC_KEY${sfx}`] || FORM_SYNC_KEY,
+    deadline: process.env[`IMPORT_DEADLINE${sfx}`] ?? (first ? IMPORT_DEADLINE : ''),
+  };
+}
+const importConfig = () => Object.fromEntries(db.settings.rounds.map((r) => {
+  const s = importSource(r.id);
+  return [r.id, { form: !!(s.url && s.key), deadline: s.deadline || '' }];
+}));
+
+async function fetchFormRecords(rid) {
+  const src = importSource(rid);
+  const sfx = roundIndex(rid) <= 0 ? '' : `_${rid}`;
+  if (!src.url || !src.key) throw new Error(`서버에 FORM_SYNC_URL${sfx}·FORM_SYNC_KEY가 설정되지 않았습니다. "CSV 파일로 불러오기"를 사용하세요.`);
+  const u = new URL(src.url);
+  u.searchParams.set('key', src.key);
   let text;
-  try { text = await (await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(30000) })).text(); }
+  try { text = await (await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(60000) })).text(); }
   catch (e) { throw new Error(`Apps Script에 연결하지 못했습니다(${e.message}).`); }
   let j;
   try { j = JSON.parse(text); } catch { throw new Error('Apps Script 응답을 읽지 못했습니다. 웹 앱 배포의 액세스 권한이 "모든 사용자"인지, 주소가 /exec로 끝나는지 확인하세요.'); }
@@ -336,12 +365,102 @@ async function fetchFormRecords() {
   return j.rows;
 }
 
-function buildImportPlan(records, includeLate) {
+// ----- 둘째 이후 심사 구분(최종 제출 폼) 응답 정리 -----
+// 파일 문항이 여러 개이므로 링크가 들어 있는 칸을 모두 읽어 문항별 이름을 붙임. 학번·연락처·이메일 칸은 읽지 않음.
+const LATER_SKIP = /^(타임스탬프|사용자이름|이메일|출품분야|참가분야|결과물|대표자|팀구성|배정|실행환경|제출확인|개인정보|동의)/;
+const LATER_LABELS = [[/^보완기획안/, '보완기획안'], [/^발표자료/, '발표자료'], [/^제출양식/, '제출양식'], [/^자동화결과물/, '자동화결과물'],
+  [/^시연영상/, '시연영상'], [/^대용량/, '대용량 링크'], [/^추가개선|^현장검증/, '추가개선내역']];
+function fileLabel(qLabel, name) {
+  let stem = String(name || '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/\s+-\s+[^-]{1,40}$/, '').replace(/\d{6,}/g, '').trim();
+  if (!stem) return qLabel;
+  const parts = stem.split('_').map((s) => s.trim()).filter(Boolean);
+  // 파일명 규칙(분야_학과_이름_주제_서류명)을 지킨 파일은 마지막 칸(서류명)만
+  if (parts.length >= 5 && /^(아이디어|해커톤|poc)$/i.test(parts[0])) stem = parts.slice(4).join('_');
+  return str(`${qLabel}: ${stem}`, 60);
+}
+function normalizeLaterRecord(rec) {
+  const col = (prefix) => { const k = Object.keys(rec).find((h) => h.replace(/\s/g, '').startsWith(prefix)); return k ? String(rec[k] ?? '').trim() : ''; };
+  const lv = LEVEL_WORDS.find(([, re]) => re.test(col('출품분야') || col('참가분야')));
+  const leader = str(col('대표자성명'), 80);
+  if (!lv || !leader) return null;
+  const files = [];
+  const seen = new Set();
+  for (const [k, v] of Object.entries(rec)) {
+    const kk = k.replace(/\s/g, '');
+    if (LATER_SKIP.test(kk) && !/^대용량/.test(kk)) continue;
+    const q = (LATER_LABELS.find(([re]) => re.test(kk)) || [null, str(k.split(/[(\[]/)[0], 20)])[1];
+    // Apps Script(FormSync2)는 파일 문항을 [{ name, url }]로, CSV는 쉼표로 이은 주소 문자열로 보냄
+    const list = Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? { url: x } : x || {}))
+      : (String(v || '').match(/https?:\/\/[^\s,;]+/g) || []).map((url) => ({ url }));
+    list.forEach((f, i) => {
+      if (!/^https?:\/\//i.test(f.url || '') || seen.has(f.url)) return;
+      seen.add(f.url);
+      files.push({ q, label: f.name ? fileLabel(q, f.name) : `${q}${list.length > 1 ? ` ${i + 1}` : ''}`, url: f.url });
+    });
+  }
+  return { at: parseTime(col('타임스탬프')), level: lv[0], title: str(col('결과물')), leader, files };
+}
+const norm = (s) => String(s || '').replace(/[\s'"‘’“”「」·\-–_()]/g, '').toLowerCase();
+function matchEntry(rec, cands) {
+  const same = cands.filter((e) => e.level === rec.level);
+  const L = norm(rec.leader), T = norm(rec.title);
+  return same.find((e) => norm(e.leader) === L)
+    || same.find((e) => L.length >= 2 && norm(e.leader).length >= 2 && (norm(e.leader).includes(L) || L.includes(norm(e.leader))))
+    || same.find((e) => T.length >= 4 && norm(e.title).length >= 4 && (norm(e.title).includes(T) || T.includes(norm(e.title))))
+    || null;
+}
+
+function buildLaterPlan(records, rid, includeLate) {
+  const src = importSource(rid);
+  const deadline = src.deadline ? new Date(src.deadline) : null;
+  const recs = records.map(normalizeLaterRecord).filter(Boolean);
+  const cands = db.entries.filter((e) => inRound(e, rid));
+  const plan = { round: rid, total: records.length, skipped: records.length - recs.length, late: 0, add: [], update: [], unmatched: [], unchanged: 0, missing: [], deadline: src.deadline || '' };
+  // 같은 분야·같은 대표자 응답을 묶은 뒤 출품작에 연결
+  const groups = new Map();
+  for (const r of recs) { const k = formKey(r.level, r.leader); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  const hit = new Set();
+  const isLate = (r) => !!(deadline && r.at && r.at > deadline);
+  for (const [key, subs] of groups) {
+    subs.sort((a, b) => (a.at?.getTime() || 0) - (b.at?.getTime() || 0));
+    plan.late += subs.filter(isLate).length;
+    const ok = subs.filter((r) => includeLate || !isLate(r));
+    if (!ok.length) continue;
+    const last = ok[ok.length - 1];
+    // 문항별로 가장 최근에 그 문항을 낸 제출본의 파일만 씀(다시 낸 문항의 예전 파일은 제외, 나눠 낸 문항은 이전 제출 표시로 포함)
+    const links = [];
+    const claimed = new Set();
+    for (const r of ok.slice().reverse()) {
+      const qs = new Set();
+      for (const f of r.files) {
+        if (claimed.has(f.q) || links.some((l) => l.url === f.url)) continue;
+        qs.add(f.q);
+        links.push({ label: r === last ? f.label : str(`(이전 제출 ${kstLabel(r.at)}) ${f.label}`, 60), url: f.url, round: rid });
+      }
+      qs.forEach((q) => claimed.add(q));
+    }
+    const item = { key, level: last.level, title: last.title, leader: last.leader, lastAt: last.at, count: ok.length, late: ok.some(isLate), links };
+    const e = matchEntry(last, cands);
+    if (!e) { plan.unmatched.push(item); continue; }
+    hit.add(e.id);
+    const have = new Set((e.links || []).map((l) => l.url));
+    const newLinks = links.filter((l) => !have.has(l.url));
+    if (newLinks.length) plan.update.push({ ...item, id: e.id, title: e.title, leader: e.leader, formLeader: last.leader, newLinks });
+    else plan.unchanged++;
+  }
+  // 이번 응답에도 없고 이미 붙은 이 심사 구분 자료도 없는 대상만 '미제출'로 봄
+  plan.missing = cands.filter((e) => !hit.has(e.id) && !(e.links || []).some((l) => l.round === rid)).map((e) => ({ id: e.id, level: e.level, title: e.title, leader: e.leader }));
+  plan.candidates = cands.map((e) => ({ id: e.id, level: e.level, title: e.title, leader: e.leader }));
+  return plan;
+}
+
+function buildImportPlan(records, includeLate, rid) {
+  if (rid && roundIndex(rid) > 0) return buildLaterPlan(records, rid, includeLate);
   const deadline = IMPORT_DEADLINE ? new Date(IMPORT_DEADLINE) : null;
   const recs = records.map(normalizeRecord).filter(Boolean);
   const groups = new Map();
   for (const r of recs) { const k = formKey(r.level, r.leader); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
-  const plan = { total: records.length, skipped: records.length - recs.length, late: 0, add: [], update: [], unchanged: 0, deadline: IMPORT_DEADLINE };
+  const plan = { round: db.settings.rounds[0].id, total: records.length, skipped: records.length - recs.length, late: 0, add: [], update: [], unmatched: [], unchanged: 0, deadline: IMPORT_DEADLINE };
   for (const [key, subs] of groups) {
     subs.sort((a, b) => (a.at?.getTime() || 0) - (b.at?.getTime() || 0));
     const isLate = (r) => !!(deadline && r.at && r.at > deadline);
@@ -370,7 +489,7 @@ function buildImportPlan(records, includeLate) {
       if (!last.title) notes.push('접수 폼 결과물명 칸이 비어 있거나 파일명이 입력되어 있음. 결과물명은 제출 신청서에서 확인.');
       if (last.advisor) notes.push('지도교수는 팀원 명단에서 추정함.');
       if (lateFlag) notes.push(`마감 후 제출 포함(${kstLabel(last.at)}).`);
-      plan.add.push({ key, level: last.level, title: last.title || TITLE_PLACEHOLDER, leader: last.leader, dept: last.dept, advisor: last.advisor, links: links.slice(0, 20), note: notes.join(' '), lastAt: last.at, count: ok.length, late: lateFlag });
+      plan.add.push({ key, level: last.level, title: last.title || TITLE_PLACEHOLDER, leader: last.leader, dept: last.dept, advisor: last.advisor, links: links.slice(0, MAX_LINKS), note: notes.join(' '), lastAt: last.at, count: ok.length, late: lateFlag });
     }
   }
   return plan;
@@ -381,10 +500,11 @@ async function importRecords(b) {
     if (!b.csv) throw new Error('CSV 내용이 비어 있습니다.');
     return parseCsv(b.csv);
   }
-  return fetchFormRecords();
+  return fetchFormRecords(b.round || db.settings.rounds[0].id);
 }
 
-function applyImportPlan(plan, exclude) {
+// exclude: 반영하지 않을 key 목록, assign: { key: 출품작ID } (자동 연결되지 않은 응답을 관리자가 직접 연결)
+function applyImportPlan(plan, exclude, assign) {
   const skip = new Set(Array.isArray(exclude) ? exclude : []);
   const first = db.settings.rounds[0].id;
   let maxId = db.entries.reduce((m, e) => Math.max(m, e.id), 0);
@@ -398,12 +518,24 @@ function applyImportPlan(plan, exclude) {
     });
     added++;
   }
+  const addLinks = (e, links) => {
+    const have = new Set((e.links || []).map((l) => l.url));
+    const fresh = links.filter((l) => !have.has(l.url));
+    if (!fresh.length) return false;
+    e.links = [...(e.links || []), ...fresh].slice(0, MAX_LINKS);
+    return true;
+  };
   for (const u of plan.update) {
     if (skip.has(u.key)) continue;
     const e = db.entries.find((x) => x.id === u.id);
-    if (!e) continue;
-    e.links = [...(e.links || []), ...u.newLinks].slice(0, 20);
-    updated++;
+    if (e && addLinks(e, u.newLinks)) updated++;
+  }
+  const map = assign && typeof assign === 'object' ? assign : {};
+  for (const u of plan.unmatched || []) {
+    const id = Number(map[u.key]);
+    if (!id || skip.has(u.key)) continue;
+    const e = db.entries.find((x) => x.id === id && (!plan.round || inRound(x, plan.round)));
+    if (e && addLinks(e, u.links)) updated++;
   }
   return { added, updated };
 }
@@ -455,19 +587,21 @@ async function handle(req, res) {
 
         if (p === '/api/admin/state' && req.method === 'GET') {
           return send(res, 200, { entries: db.entries, submissions: db.submissions, settings: db.settings,
-            importConfig: { form: !!(FORM_SYNC_URL && FORM_SYNC_KEY), deadline: IMPORT_DEADLINE } });
+            importConfig: { form: !!(FORM_SYNC_URL && FORM_SYNC_KEY), deadline: IMPORT_DEADLINE, rounds: importConfig() } });
         }
 
-        // 구글 폼 응답 불러오기: 미리보기(저장 안 함) → 반영(선택 제외 후 저장)
+        // 구글 폼 응답 불러오기: 미리보기(저장 안 함) → 반영(선택 제외 후 저장). round: 어느 심사 구분의 제출 폼인지(없으면 첫 심사 구분)
         if (p === '/api/admin/import/preview' && req.method === 'POST') {
           const b = await readBody(req);
-          return send(res, 200, buildImportPlan(await importRecords(b), !!b.includeLate));
+          if (b.round && !getRound(b.round)) return send(res, 400, { error: '심사 구분이 없습니다.' });
+          return send(res, 200, buildImportPlan(await importRecords(b), !!b.includeLate, b.round));
         }
         if (p === '/api/admin/import/apply' && req.method === 'POST') {
           const b = await readBody(req);
-          const plan = buildImportPlan(await importRecords(b), !!b.includeLate);
-          const r = applyImportPlan(plan, b.exclude);
-          addLog('admin', 'import', `${b.source === 'csv' ? 'CSV' : '구글 폼'} 신규 ${r.added}건, 파일 추가 ${r.updated}건`);
+          if (b.round && !getRound(b.round)) return send(res, 400, { error: '심사 구분이 없습니다.' });
+          const plan = buildImportPlan(await importRecords(b), !!b.includeLate, b.round);
+          const r = applyImportPlan(plan, b.exclude, b.assign);
+          addLog('admin', 'import', `${b.round || ''} ${b.source === 'csv' ? 'CSV' : '구글 폼'} 신규 ${r.added}건, 파일 추가 ${r.updated}건`);
           save();
           return send(res, 200, { ok: true, ...r, entries: db.entries });
         }

@@ -1,5 +1,5 @@
 'use strict';
-const { LEVELS, BASIS_LABEL, MODE_LABEL, ITEMS, itemsFor, needsVerify, itemLabel } = window.CRITERIA;
+const { LEVELS, BASIS_LABEL, MODE_LABEL, ITEMS, VERIFY_ITEMS, itemsFor, needsVerify, itemLabel } = window.CRITERIA;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -57,31 +57,61 @@ function roundButtons(el, value, onPick) {
 }
 
 // ---------- 출품작 ----------
+// 자료 링크는 { label, url, round? }. round가 없으면 첫 심사 구분 자료
+let entryRound = null;  // 출품작 관리에서 보는 심사 구분 ('ALL' = 전체)
+const linkRoundOf = (l) => (l.round && roundOf(l.round) ? l.round : rounds()[0]?.id);
+const shortRound = (r) => esc((r?.name || '').replace(/\(.*\)/, '').trim());
 const linksToText = (links) => (links || []).map((l) => `${l.label}|${l.url}`).join('\n');
 const textToLinks = (t) => t.split('\n').map((s) => s.trim()).filter(Boolean).map((s, i) => {
-  const [a, b] = s.includes('|') ? s.split('|') : [`자료${i + 1}`, s];
+  const k = s.indexOf('|');
+  const [a, b] = k >= 0 ? [s.slice(0, k), s.slice(k + 1)] : [`자료${i + 1}`, s];
   return { label: a.trim(), url: (b || '').trim() };
 });
-const newTargets = () => Object.fromEntries(rounds().map((r, i) => [r.id, i === 0]));
+const newTargets = () => Object.fromEntries(rounds().map((r, i) => [r.id, i === 0 || r.id === entryRound]));
+function renderEntryRound() {
+  if (entryRound !== 'ALL' && !roundOf(entryRound)) entryRound = rounds()[rounds().length - 1]?.id || 'ALL';
+  const opts = [['ALL', '전체'], ...rounds().map((r) => [r.id, r.name])];
+  $('#entry-round').innerHTML = opts.map(([id, name]) => `<button class="seg ${id === entryRound ? 'on' : ''}" data-r="${id}">${esc(name)}</button>`).join('');
+  $('#entry-round').querySelectorAll('button').forEach((b) => b.onclick = () => {
+    entryRound = b.dataset.r; $('#imp-preview').classList.add('hidden'); renderEntries(); renderImportHint();
+  });
+}
 function renderEntries() {
-  $('#entry-head').innerHTML = `<tr><th class="p-2 text-left">ID</th><th class="p-2 text-left">분야</th><th class="p-2 text-left">결과물명</th><th class="p-2 text-left">대표자</th><th class="p-2 text-left">학과</th><th class="p-2 text-left">지도교수</th><th class="p-2 text-left">자료 링크</th><th class="p-2">순서</th>${rounds().map((r) => `<th class="p-2 whitespace-nowrap" title="${esc(r.name)}">${esc(r.name.replace(/\(.*\)/, ''))}</th>`).join('')}<th class="p-2 text-left">비고</th><th class="p-2"></th></tr>`;
+  renderEntryRound();
+  const all = entryRound === 'ALL';
+  const list = rows.map((e, i) => [e, i]).filter(([e]) => all || isTarget(e, entryRound));
+  const linkHead = all ? '자료 링크(심사 구분별 개수)' : `자료 링크 · ${shortRound(roundOf(entryRound))} 자료`;
+  $('#entry-head').innerHTML = `<tr><th class="p-2 text-left">ID</th><th class="p-2 text-left">분야</th><th class="p-2 text-left">결과물명</th><th class="p-2 text-left">대표자</th><th class="p-2 text-left">학과</th><th class="p-2 text-left">지도교수</th><th class="p-2 text-left">${linkHead}</th><th class="p-2">순서</th>${rounds().map((r) => `<th class="p-2 whitespace-nowrap" title="${esc(r.name)}">${shortRound(r)}</th>`).join('')}<th class="p-2 text-left">비고</th><th class="p-2"></th></tr>`;
   const input = (i, f, v, cls = '') => `<input data-i="${i}" data-f="${f}" value="${esc(v)}" class="w-full rounded border border-slate-300 py-1 px-1.5 ${cls}"/>`;
-  $('#entry-rows').innerHTML = rows.map((e, i) => `<tr class="align-top">
+  const linkCell = (e, i) => {
+    if (all) {
+      const counts = rounds().map((r) => [r, (e.links || []).filter((l) => linkRoundOf(l) === r.id).length]);
+      return `<td class="p-2 whitespace-nowrap text-slate-600">${counts.map(([r, n]) => `${shortRound(r)} <b>${n}</b>`).join(' · ')}<br><span class="text-[11px] text-slate-400">수정은 위에서 심사 구분 선택</span></td>`;
+    }
+    const mine = (e.links || []).filter((l) => linkRoundOf(l) === entryRound);
+    return `<td class="p-2"><textarea data-i="${i}" data-f="links" rows="${Math.min(8, Math.max(2, mine.length))}" class="min-w-[18rem] w-full rounded border border-slate-300 py-1 px-1.5 font-mono text-[11px]">${esc(linksToText(mine))}</textarea></td>`;
+  };
+  $('#entry-rows').innerHTML = list.map(([e, i]) => `<tr class="align-top">
     <td class="p-2 text-slate-400">${e.id || '신규'}</td>
     <td class="p-2"><select data-i="${i}" data-f="level" class="rounded border border-slate-300 py-1">${Object.values(LEVELS).map((l) => `<option value="${l.code}" ${e.level === l.code ? 'selected' : ''}>${l.short}</option>`).join('')}</select></td>
     <td class="p-2">${input(i, 'title', e.title, 'min-w-[16rem]')}</td>
     <td class="p-2">${input(i, 'leader', e.leader, 'min-w-[6rem]')}</td>
     <td class="p-2">${input(i, 'dept', e.dept, 'min-w-[8rem]')}</td>
     <td class="p-2">${input(i, 'advisor', e.advisor, 'min-w-[5rem]')}</td>
-    <td class="p-2"><textarea data-i="${i}" data-f="links" rows="2" class="min-w-[14rem] w-full rounded border border-slate-300 py-1 px-1.5 font-mono text-[11px]">${esc(linksToText(e.links))}</textarea></td>
+    ${linkCell(e, i)}
     <td class="p-2 w-14">${input(i, 'order', e.order || '', 'text-center')}</td>
     ${rounds().map((r) => `<td class="p-2 text-center"><input type="checkbox" data-i="${i}" data-t="${r.id}" ${isTarget(e, r.id) ? 'checked' : ''}/></td>`).join('')}
     <td class="p-2">${input(i, 'note', e.note, 'min-w-[10rem]')}</td>
     <td class="p-2"><button data-del="${i}" class="text-rose-500 hover:underline whitespace-nowrap">삭제</button></td></tr>`).join('')
-    || `<tr><td colspan="${11 + rounds().length}" class="p-6 text-center text-slate-400">출품작이 없습니다. "+ 출품작 추가" 또는 붙여넣기로 등록하세요.</td></tr>`;
+    || `<tr><td colspan="${11 + rounds().length}" class="p-6 text-center text-slate-400">${all ? '출품작이 없습니다. "+ 출품작 추가" 또는 붙여넣기로 등록하세요.' : '이 심사 구분의 대상 출품작이 없습니다.'}</td></tr>`;
   $('#entry-rows').querySelectorAll('[data-f]').forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
     const r = rows[Number(el.dataset.i)], f = el.dataset.f;
-    r[f] = f === 'links' ? textToLinks(el.value) : el.value;
+    if (f === 'links') {   // 고른 심사 구분의 링크만 바꾸고 다른 심사 구분 링크는 그대로 둠
+      const first = rounds()[0]?.id;
+      const others = (r.links || []).filter((l) => linkRoundOf(l) !== entryRound);
+      const mine = textToLinks(el.value).map((l) => (entryRound === first ? l : { ...l, round: entryRound }));
+      r.links = [...others, ...mine];
+    } else r[f] = el.value;
     dirty = true;
   }));
   $('#entry-rows').querySelectorAll('[data-t]').forEach((el) => el.onchange = () => {
@@ -90,7 +120,7 @@ function renderEntries() {
   });
   $('#entry-rows').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
     const r = rows[Number(b.dataset.del)];
-    if (!confirm(`"${r.title || '신규'}"을(를) 목록에서 뺄까요? (저장해야 반영)`)) return;
+    if (!confirm(`"${r.title || '신규'}"을(를) 목록에서 뺄까요? 모든 심사 구분에서 빠집니다. (저장해야 반영)`)) return;
     rows.splice(Number(b.dataset.del), 1); dirty = true; renderEntries();
   });
 }
@@ -104,58 +134,81 @@ $('#save-entries').onclick = async () => {
 const LEVEL_WORDS = [['L1', /lv\.?\s*1|level\s*1|아이디어/i], ['L2', /lv\.?\s*2|level\s*2|해커톤/i], ['L3', /lv\.?\s*3|level\s*3|poc|캡스톤|ic-pbl/i]];
 $('#paste-add').onclick = () => {
   const lines = $('#paste').value.split(/\r?\n/).filter((l) => l.trim());
+  const lr = entryRound !== 'ALL' && entryRound !== rounds()[0]?.id ? entryRound : null;
   let n = 0;
   for (const line of lines) {
     const c = line.split('\t');
     const lv = LEVEL_WORDS.find(([, re]) => re.test(c[0] || ''));
     if (!lv) continue;           // 제목 행 등
     rows.push({ id: 0, level: lv[0], title: (c[1] || '').trim(), leader: (c[2] || '').trim(), dept: (c[3] || '').trim(), advisor: (c[4] || '').trim(),
-      links: (c[5] || '').split(/[,\s]+/).filter((u) => /^https?:/.test(u)).map((u, i) => ({ label: `제출자료${i + 1}`, url: u })), targets: newTargets(), order: '', note: '' });
+      links: (c[5] || '').split(/[,\s]+/).filter((u) => /^https?:/.test(u)).map((u, i) => ({ label: `제출자료${i + 1}`, url: u, ...(lr ? { round: lr } : {}) })), targets: newTargets(), order: '', note: '' });
     n++;
   }
   dirty = true; renderEntries(); $('#paste').value = '';
   alert(`${n}건을 목록에 추가했습니다. 확인 후 "저장"을 누르세요.`);
 };
 
-// ---------- 구글 폼 응답 불러오기 ----------
+// ---------- 구글 폼 응답 불러오기 (심사 구분별) ----------
 let importReq = null;   // 미리보기에 쓴 요청(반영 때 같은 원천으로 다시 계산)
 const fmtAt = (s) => { if (!s) return ''; const d = new Date(s); return `${d.getMonth() + 1}.${d.getDate()}. ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 function renderImportHint() {
-  const c = state.importConfig || {};
-  $('#imp-form').disabled = !c.form;
+  const all = entryRound === 'ALL';
+  const r = roundOf(entryRound);
+  const isFirst = !all && rounds()[0]?.id === entryRound;
+  const c = (state.importConfig?.rounds || {})[entryRound] || (isFirst ? state.importConfig : null) || {};
+  $('#imp-title').textContent = all ? '구글 폼 응답 불러오기' : `${r?.name || ''} 제출 폼 불러오기`;
+  $('#imp-form').disabled = all || !c.form;
+  $('#imp-csv').disabled = all;
+  $('#imp-csv-label').classList.toggle('opacity-40', all);
+  if (all) { $('#imp-hint').innerHTML = '불러오기는 위에서 심사 구분(1차·2차 등)을 먼저 고른 뒤 사용합니다. 심사 구분마다 제출 폼이 다릅니다.'; return; }
   $('#imp-hint').innerHTML = (c.form
-    ? '서버에 연결된 구글 폼 응답 시트에서 접수 목록을 가져옵니다.'
-    : '구글 폼 연결(FORM_SYNC_URL·FORM_SYNC_KEY)이 설정되지 않았습니다. 응답 시트에서 <b>파일 &gt; 다운로드 &gt; CSV</b>로 받은 파일을 올리면 같은 방식으로 불러옵니다.')
-    + ' 학번·연락처·이메일은 읽지 않습니다. 같은 분야·같은 대표자의 중복 제출은 마지막 제출본 1건으로 묶고, 이미 등록된 출품작은 새 파일 링크만 덧붙입니다.'
+    ? '서버에 연결된 이 심사 구분의 구글 폼 응답을 가져옵니다.'
+    : `이 심사 구분의 구글 폼 연결(${isFirst ? 'FORM_SYNC_URL' : `FORM_SYNC_URL_${esc(entryRound)}`})이 설정되지 않았습니다. 응답 시트에서 <b>파일 &gt; 다운로드 &gt; CSV</b>로 받은 파일을 올리면 같은 방식으로 불러옵니다.`)
+    + ' 학번·연락처·이메일은 읽지 않습니다.'
+    + (isFirst
+      ? ' 같은 분야·같은 대표자의 중복 제출은 마지막 제출본 1건으로 묶고, 이미 등록된 출품작은 새 파일 링크만 덧붙입니다.'
+      : ' 이 심사 대상 출품작에 분야·대표자(또는 결과물명)로 연결해 파일 링크를 이 심사 구분 자료로 붙입니다. 새 출품작은 만들지 않으며, 자동 연결되지 않은 응답은 미리보기에서 직접 연결할 수 있습니다.')
     + (c.deadline ? ` 마감 기준: ${esc(fmtAt(c.deadline))}` : '');
 }
 async function runImportPreview(req) {
+  if (entryRound === 'ALL') return alert('심사 구분을 먼저 고르세요.');
   if (dirty && !confirm('저장하지 않은 출품작 수정 내용이 있습니다. 불러오기를 반영하면 수정 내용이 사라집니다. 계속할까요?')) return;
   const box = $('#imp-preview');
   box.classList.remove('hidden'); box.innerHTML = '<p class="text-slate-500">불러오는 중...</p>';
   try {
-    importReq = { ...req, includeLate: $('#imp-late').checked };
+    importReq = { ...req, round: entryRound, includeLate: $('#imp-late').checked };
     const plan = await api('/api/admin/import/preview', { method: 'POST', body: JSON.stringify(importReq) });
     const lvShort = (c) => LEVELS[c]?.short || c;
+    const later = rounds()[0]?.id !== entryRound;
     const row = (it, kind) => `<tr class="align-top"><td class="p-1.5"><input type="checkbox" data-key="${esc(it.key)}" checked/></td>
       <td class="p-1.5 whitespace-nowrap">${kind === 'add' ? '<b class="text-emerald-700">신규</b>' : '<b class="text-amber-700">파일 추가</b>'}${it.late ? ' <b class="text-rose-600">마감 후</b>' : ''}</td>
-      <td class="p-1.5">${esc(lvShort(it.level))}</td><td class="p-1.5">${esc(it.title)}</td><td class="p-1.5 whitespace-nowrap">${esc(it.leader)}</td>
+      <td class="p-1.5">${esc(lvShort(it.level))}</td><td class="p-1.5">${esc(it.title)}</td><td class="p-1.5 whitespace-nowrap">${esc(it.leader)}${it.formLeader && it.formLeader !== it.leader ? `<br><span class="text-[11px] text-slate-400">응답: ${esc(it.formLeader)}</span>` : ''}</td>
       <td class="p-1.5 whitespace-nowrap">${esc(fmtAt(it.lastAt))}${it.count > 1 ? ` (${it.count}회)` : ''}</td>
       <td class="p-1.5">${(kind === 'add' ? it.links : it.newLinks).map((l) => esc(l.label)).join(', ')}</td></tr>`;
     const items = [...plan.add.map((x) => row(x, 'add')), ...plan.update.map((x) => row(x, 'upd'))];
-    box.innerHTML = `<p class="text-slate-700">응답 ${plan.total}건 확인 · 신규 출품작 <b>${plan.add.length}</b>건 · 기존 출품작 파일 추가 <b>${plan.update.length}</b>건 · 변동 없음 ${plan.unchanged}건${plan.late ? ` · 마감 후 제출 ${plan.late}건${importReq.includeLate ? '(포함)' : '(제외)'}` : ''}${plan.skipped ? ` · 분야·대표자 누락으로 제외 ${plan.skipped}건` : ''}</p>`
-      + (items.length
-        ? `<div class="overflow-x-auto bg-white rounded border border-slate-200"><table class="min-w-full"><thead class="bg-slate-50 text-slate-500"><tr><th></th><th class="p-1.5 text-left">구분</th><th class="p-1.5 text-left">분야</th><th class="p-1.5 text-left">결과물명</th><th class="p-1.5 text-left">대표자</th><th class="p-1.5 text-left">마지막 제출</th><th class="p-1.5 text-left">연결 파일</th></tr></thead><tbody class="divide-y divide-slate-100">${items.join('')}</tbody></table></div>
+    const cands = plan.candidates || [];
+    const um = (plan.unmatched || []).map((it) => `<tr class="align-top bg-rose-50/50"><td class="p-1.5"></td>
+      <td class="p-1.5 whitespace-nowrap"><b class="text-rose-700">연결 안 됨</b>${it.late ? ' <b class="text-rose-600">마감 후</b>' : ''}</td>
+      <td class="p-1.5">${esc(lvShort(it.level))}</td><td class="p-1.5">${esc(it.title || '(결과물명 없음)')}</td><td class="p-1.5 whitespace-nowrap">${esc(it.leader)}</td>
+      <td class="p-1.5 whitespace-nowrap">${esc(fmtAt(it.lastAt))}${it.count > 1 ? ` (${it.count}회)` : ''}</td>
+      <td class="p-1.5"><select data-assign="${esc(it.key)}" class="rounded border border-slate-300 py-1 max-w-[18rem]"><option value="">연결할 출품작 선택(반영 안 함)</option>${cands.map((e) => `<option value="${e.id}">${esc(lvShort(e.level))} · ${esc(e.leader)} · ${esc(e.title.slice(0, 30))}</option>`).join('')}</select>
+      <div class="text-[11px] text-slate-500 mt-1">${it.links.map((l) => esc(l.label)).join(', ')}</div></td></tr>`);
+    const missing = later && plan.missing?.length
+      ? `<p class="text-slate-600">아직 제출 응답이 없는 대상 출품작 ${plan.missing.length}건: ${plan.missing.map((e) => `${esc(lvShort(e.level))} ${esc(e.leader)}`).join(', ')}</p>` : '';
+    box.innerHTML = `<p class="text-slate-700">응답 ${plan.total}건 확인 · ${later ? '' : `신규 출품작 <b>${plan.add.length}</b>건 · `}기존 출품작 파일 추가 <b>${plan.update.length}</b>건 · 변동 없음 ${plan.unchanged}건${um.length ? ` · <b class="text-rose-700">연결 안 됨 ${um.length}건</b>` : ''}${plan.late ? ` · 마감 후 제출 ${plan.late}건${importReq.includeLate ? '(포함)' : '(제외)'}` : ''}${plan.skipped ? ` · 분야·대표자 누락으로 제외 ${plan.skipped}건` : ''}</p>${missing}`
+      + (items.length || um.length
+        ? `<div class="overflow-x-auto bg-white rounded border border-slate-200"><table class="min-w-full"><thead class="bg-slate-50 text-slate-500"><tr><th></th><th class="p-1.5 text-left">구분</th><th class="p-1.5 text-left">분야</th><th class="p-1.5 text-left">결과물명</th><th class="p-1.5 text-left">대표자</th><th class="p-1.5 text-left">마지막 제출</th><th class="p-1.5 text-left">연결 파일</th></tr></thead><tbody class="divide-y divide-slate-100">${items.join('')}${um.join('')}</tbody></table></div>
            <div class="flex gap-2"><button id="imp-apply" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold">체크한 항목 반영(저장)</button><button id="imp-close" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold">닫기</button></div>`
         : '<p class="text-slate-500">새로 반영할 내용이 없습니다.</p>');
     const close = $('#imp-close'); if (close) close.onclick = () => box.classList.add('hidden');
     const apply = $('#imp-apply');
     if (apply) apply.onclick = async () => {
       const exclude = [...box.querySelectorAll('[data-key]')].filter((c) => !c.checked).map((c) => c.dataset.key);
+      const assign = Object.fromEntries([...box.querySelectorAll('[data-assign]')].filter((s) => s.value).map((s) => [s.dataset.assign, Number(s.value)]));
       try {
-        const r = await api('/api/admin/import/apply', { method: 'POST', body: JSON.stringify({ ...importReq, exclude }) });
+        const r = await api('/api/admin/import/apply', { method: 'POST', body: JSON.stringify({ ...importReq, exclude, assign }) });
         dirty = false; await refresh();
-        box.innerHTML = `<p class="text-emerald-700 font-semibold">신규 ${r.added}건 등록, 기존 ${r.updated}건에 파일 링크를 추가했습니다. 아래 목록에서 결과물명·지도교수를 확인하세요.</p>`;
+        box.innerHTML = `<p class="text-emerald-700 font-semibold">${later ? '' : `신규 ${r.added}건 등록, `}기존 ${r.updated}건에 파일 링크를 추가했습니다. 아래 목록에서 확인하세요.</p>`;
       } catch (e) { alert(e.message); }
     };
   } catch (e) { box.innerHTML = `<p class="text-rose-600 font-semibold">${esc(e.message)}</p>`; }
@@ -211,13 +264,35 @@ async function renderResults() {
     html += `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto"><div class="px-4 py-2.5 border-b font-bold text-sm">${lv.badge} ${lv.name} <span class="ml-2 text-xs font-normal text-slate-400">${esc(lv.desc)}</span></div>
     <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2">순위</th><th class="p-2 text-left">결과물명(대표자)</th><th class="p-2">위원별 점수</th>${items.map((it) => `<th class="p-2">${esc(it.label)}<br><span class="font-normal">평균/${it.max}</span></th>`).join('')}<th class="p-2">평균</th>${verify ? '<th class="p-2">작동 검증</th>' : ''}<th class="p-2">결과</th></tr></thead><tbody class="divide-y divide-slate-100">
     ${list.map((r) => `<tr class="${/진출|등/.test(r.result) ? 'bg-emerald-50/60' : ''}"><td class="p-2 text-center font-bold">${r.rank ?? '-'}</td><td class="p-2">${esc(r.title)} <span class="text-slate-400">(${esc(r.leader)})</span></td>
-      <td class="p-2 text-center whitespace-nowrap">${r.judges.map((j) => `<span title="${esc(j.judge)}" class="inline-block px-1.5 rounded bg-slate-100 mr-1">${j.recuse ? '회피' : j.total}</span>`).join('') || '-'}</td>
+      <td class="p-2 text-center whitespace-nowrap">${r.judges.map((j) => `<span class="inline-block px-1.5 rounded bg-slate-100 mr-1"><span class="text-slate-500">${esc(j.judge)}</span> <b>${j.recuse ? '회피' : j.total}</b></span>`).join('') || '-'}${r.judges.length ? ` <button data-detail="${r.id}" class="text-[11px] text-indigo-600 underline">상세</button>` : ''}</td>
       ${items.map((it) => `<td class="p-2 text-center">${r.itemAvg[it.key] == null ? '-' : r.itemAvg[it.key].toFixed(1)}</td>`).join('')}
       <td class="p-2 text-center font-bold text-indigo-700">${r.average == null ? '-' : r.average.toFixed(2)}</td>
       ${verify ? `<td class="p-2 text-center">${r.verify ? `${r.verify.passed ? '<b class="text-emerald-600">통과</b>' : '<b class="text-rose-600">미통과</b>'} (${r.verify.pass}/${r.verify.judged})` : '-'}</td>` : ''}
-      <td class="p-2 text-center font-bold">${esc(r.result)}</td></tr>`).join('')}</tbody></table></div>`;
+      <td class="p-2 text-center font-bold">${esc(r.result)}</td></tr>
+      ${r.judges.length ? `<tr data-detail-row="${r.id}" class="hidden bg-slate-50"><td></td><td colspan="${items.length + (verify ? 5 : 4)}" class="p-2">${judgeDetail(r, items, verify)}</td></tr>` : ''}`).join('')}</tbody></table></div>`;
   }
   $('#result-body').innerHTML = html;
+  $('#result-body').querySelectorAll('[data-detail]').forEach((b) => b.onclick = () => {
+    const row = $(`#result-body [data-detail-row="${b.dataset.detail}"]`);
+    const open = row.classList.toggle('hidden') === false;
+    b.textContent = open ? '접기' : '상세';
+  });
+}
+// 위원별 채점 상세 (항목 점수·총점·작동 검증·의견)
+function judgeDetail(r, items, verify) {
+  const time = (t) => (t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+  const vCell = (v) => {
+    if (!v) return '-';
+    const fails = VERIFY_ITEMS.filter((vi) => v[vi.key] !== true).map((vi) => vi.label);
+    const cut = v.timeBefore > 0 && v.timeAfter != null ? ` · 절감 ${Math.round((1 - v.timeAfter / v.timeBefore) * 100)}%` : '';
+    const acc = v.accuracy === 'keep' ? ' · 정확도 유지' : v.accuracy === 'drop' ? ' · 정확도 저하' : '';
+    return `${fails.length ? `<b class="text-rose-600">미통과</b> (${esc(fails.join(', '))})` : '<b class="text-emerald-600">4개 통과</b>'}${cut}${acc}`;
+  };
+  return `<table class="min-w-full text-xs bg-white rounded border border-slate-200"><thead class="text-slate-500"><tr><th class="p-1.5 text-left">심사위원</th>${items.map((it) => `<th class="p-1.5">${esc(it.label)}<br><span class="font-normal">/${it.max}</span></th>`).join('')}<th class="p-1.5">총점</th>${verify ? '<th class="p-1.5">작동 검증</th>' : ''}<th class="p-1.5 text-left">의견</th><th class="p-1.5">제출</th></tr></thead><tbody class="divide-y divide-slate-100">
+  ${r.judges.map((j) => j.recuse
+    ? `<tr><td class="p-1.5 font-semibold whitespace-nowrap">${esc(j.judge)}</td><td colspan="${items.length + (verify ? 2 : 1)}" class="p-1.5 text-slate-500">회피 — ${esc(j.recuseReason)}</td><td class="p-1.5 text-slate-600">${esc(j.comment)}</td><td class="p-1.5 text-center text-slate-400 whitespace-nowrap">${time(j.submittedAt)}</td></tr>`
+    : `<tr><td class="p-1.5 font-semibold whitespace-nowrap">${esc(j.judge)}</td>${items.map((it) => `<td class="p-1.5 text-center">${j.scores[it.key] ?? '-'}</td>`).join('')}<td class="p-1.5 text-center font-bold text-indigo-700">${j.total}</td>${verify ? `<td class="p-1.5 text-center">${vCell(j.verify)}</td>` : ''}<td class="p-1.5 text-slate-600 whitespace-pre-wrap">${esc(j.comment) || '-'}</td><td class="p-1.5 text-center text-slate-400 whitespace-nowrap">${time(j.submittedAt)}</td></tr>`).join('')}
+  </tbody></table>`;
 }
 $('#advance').onclick = async () => {
   const round = roundOf(resultRound), next = rounds()[rounds().indexOf(round) + 1];

@@ -135,7 +135,16 @@ function renderDetail() {
   st.verify = st.verify || {}; st.verify.notes = st.verify.notes || {};
   const idx = visible().filter((x) => x.level === e.level).findIndex((x) => x.id === e.id) + 1;
 
-  const links = (e.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="inline-flex items-center px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100">${esc(l.label)} ↗</a>`).join(' ') || '<span class="text-xs text-slate-400">등록된 자료 링크 없음</span>';
+  // 자료 링크를 심사 구분별로 묶음(round 없는 링크 = 첫 심사 구분). 지금 심사 구분 자료를 먼저, 이전 심사 자료는 참고로
+  const btn = (l, sub) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="inline-flex items-center px-3 py-1.5 rounded-lg border text-xs font-semibold ${sub ? 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100' : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}">${esc(l.label)} ↗</a>`;
+  const rIdx = META.rounds.findIndex((r) => r.id === round.id);
+  const lr = (l) => (l.round && META.rounds.some((r) => r.id === l.round) ? l.round : META.rounds[0]?.id);
+  const groups = META.rounds.map((r, i) => [r, i, (e.links || []).filter((l) => lr(l) === r.id)])
+    .filter(([, i, ls]) => ls.length && (rIdx < 0 || i <= rIdx))
+    .sort((a, b) => (b[0].id === round.id) - (a[0].id === round.id) || b[1] - a[1]);
+  const links = groups.length > 1 || (groups.length === 1 && groups[0][0].id !== round.id)
+    ? groups.map(([r, , ls]) => `<div class="w-full space-y-1"><p class="text-[11px] font-semibold ${r.id === round.id ? 'text-indigo-700' : 'text-slate-500'}">${esc(r.name)} 자료${r.id === round.id ? '' : ' (참고)'}</p><div class="flex flex-wrap gap-2">${ls.map((l) => btn(l, r.id !== round.id)).join(' ')}</div></div>`).join('')
+    : (groups[0]?.[2] || []).map((l) => btn(l, false)).join(' ') || '<span class="text-xs text-slate-400">등록된 자료 링크 없음</span>';
 
   const itemRows = items.map((it) => {
     const val = st.scores[it.key] ?? '';
