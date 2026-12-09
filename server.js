@@ -113,11 +113,12 @@ function computeResults(rid) {
         judges: subs.map((s) => ({ judge: s.judge, total: s.recuse ? null : s.total, recuse: !!s.recuse,
           recuseReason: s.recuseReason || '', scores: s.scores || {}, verify: s.verify || null, comment: s.comment || '', submittedAt: s.submittedAt })),
         scoredCount: scored.length, recuseCount: subs.length - scored.length,
-        average: avg((s) => s.total), itemAvg, verify,
+        average: avg((s) => s.total), itemAvg, verify, withdrawn: e.withdrawn?.[rid] || '',
       };
     });
     const tb = C.TIE_BREAK[level];
     rows.sort((a, b) => {
+      if (!!a.withdrawn !== !!b.withdrawn) return a.withdrawn ? 1 : -1;   // 기권은 맨 아래
       const d = (b.average ?? -1) - (a.average ?? -1);
       if (Math.abs(d) > 1e-9) return d;
       for (const k of tb) { const x = (b.itemAvg[k] ?? -1) - (a.itemAvg[k] ?? -1); if (Math.abs(x) > 1e-9) return x; }
@@ -125,6 +126,7 @@ function computeResults(rid) {
     });
     let picked = 0;
     rows.forEach((r, i) => {
+      if (r.withdrawn) { r.rank = null; r.result = '기권'; return; }
       r.rank = r.average == null ? null : i + 1;
       const eligible = r.average != null && (!r.verify || r.verify.passed);
       if (r.average == null) r.result = '미채점';
@@ -170,7 +172,11 @@ function cleanEntry(e, i) {
   if (!level) throw new Error(`${i + 1}번째 출품작의 분야가 올바르지 않습니다.`);
   const targets = {};
   for (const r of db.settings.rounds) targets[r.id] = e.targets?.[r.id] === undefined ? roundIndex(r.id) === 0 : !!e.targets[r.id];
+  // 기권: { 심사구분ID: 사유 } — 해당 심사 구분에서 채점하지 않고 순위에서 뺌(자료·제출 기록은 그대로 둠)
+  const withdrawn = {};
+  for (const r of db.settings.rounds) if (e.withdrawn?.[r.id]) withdrawn[r.id] = str(typeof e.withdrawn[r.id] === 'string' ? e.withdrawn[r.id] : '', 100) || '기권';
   return {
+    withdrawn,
     id: Number(e.id) || 0, level,
     title: str(e.title) || '(결과물명 미입력)', leader: str(e.leader, 80), dept: str(e.dept, 80),
     advisor: str(e.advisor, 80), note: str(e.note, 500),
@@ -236,6 +242,7 @@ function validateSubmission(body, judge) {
   if (!round) throw new Error('심사 구분이 올바르지 않습니다.');
   const entry = db.entries.find((e) => e.id === Number(body.entryId));
   if (!entry || !inRound(entry, round.id)) throw new Error('이 심사 구분의 대상 출품작이 아닙니다.');
+  if (entry.withdrawn?.[round.id]) throw new Error('기권한 출품작이라 채점하지 않습니다.');
   const key = subKey(round.id, entry.id, judge);
   if (db.submissions[key]) throw new Error('이미 제출한 심사표입니다. 수정이 필요하면 관리자에게 제출 취소를 요청하세요.');
   const sub = { round: round.id, entryId: entry.id, level: entry.level, judge, recuse: !!body.recuse, submittedAt: new Date().toISOString() };

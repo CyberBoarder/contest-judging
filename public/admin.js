@@ -81,7 +81,7 @@ function renderEntries() {
   const all = entryRound === 'ALL';
   const list = rows.map((e, i) => [e, i]).filter(([e]) => all || isTarget(e, entryRound));
   const linkHead = all ? '자료 링크(심사 구분별 개수)' : `자료 링크 · ${shortRound(roundOf(entryRound))} 자료`;
-  $('#entry-head').innerHTML = `<tr><th class="p-2 text-left">ID</th><th class="p-2 text-left">분야</th><th class="p-2 text-left">결과물명</th><th class="p-2 text-left">대표자</th><th class="p-2 text-left">학과</th><th class="p-2 text-left">지도교수</th><th class="p-2 text-left">${linkHead}</th><th class="p-2">순서</th>${rounds().map((r) => `<th class="p-2 whitespace-nowrap" title="${esc(r.name)}">${shortRound(r)}</th>`).join('')}<th class="p-2 text-left">비고</th><th class="p-2"></th></tr>`;
+  $('#entry-head').innerHTML = `<tr><th class="p-2 text-left">ID</th><th class="p-2 text-left">분야</th><th class="p-2 text-left">결과물명</th><th class="p-2 text-left">대표자</th><th class="p-2 text-left">학과</th><th class="p-2 text-left">지도교수</th><th class="p-2 text-left">${linkHead}</th><th class="p-2">순서</th>${rounds().map((r) => `<th class="p-2 whitespace-nowrap" title="${esc(r.name)}">${shortRound(r)}</th>`).join('')}${all ? '' : `<th class="p-2 whitespace-nowrap text-rose-600" title="체크하면 이 심사 구분에서 채점하지 않고 순위에서 뺍니다(자료는 그대로)">기권</th>`}<th class="p-2 text-left">비고</th><th class="p-2"></th></tr>`;
   const input = (i, f, v, cls = '') => `<input data-i="${i}" data-f="${f}" value="${esc(v)}" class="w-full rounded border border-slate-300 py-1 px-1.5 ${cls}"/>`;
   const linkCell = (e, i) => {
     if (all) {
@@ -91,8 +91,9 @@ function renderEntries() {
     const mine = (e.links || []).filter((l) => linkRoundOf(l) === entryRound);
     return `<td class="p-2"><textarea data-i="${i}" data-f="links" rows="${Math.min(8, Math.max(2, mine.length))}" class="min-w-[18rem] w-full rounded border border-slate-300 py-1 px-1.5 font-mono text-[11px]">${esc(linksToText(mine))}</textarea></td>`;
   };
-  $('#entry-rows').innerHTML = list.map(([e, i]) => `<tr class="align-top">
-    <td class="p-2 text-slate-400">${e.id || '신규'}</td>
+  const wdOf = (e) => Object.keys(e.withdrawn || {}).filter((id) => roundOf(id));
+  $('#entry-rows').innerHTML = list.map(([e, i]) => `<tr class="align-top ${!all && e.withdrawn?.[entryRound] ? 'bg-rose-50/70' : ''}">
+    <td class="p-2 text-slate-400">${e.id || '신규'}${all && wdOf(e).length ? `<br><span class="text-[11px] font-bold text-rose-600">${wdOf(e).map((id) => shortRound(roundOf(id))).join('·')} 기권</span>` : ''}</td>
     <td class="p-2"><select data-i="${i}" data-f="level" class="rounded border border-slate-300 py-1">${Object.values(LEVELS).map((l) => `<option value="${l.code}" ${e.level === l.code ? 'selected' : ''}>${l.short}</option>`).join('')}</select></td>
     <td class="p-2">${input(i, 'title', e.title, 'min-w-[16rem]')}</td>
     <td class="p-2">${input(i, 'leader', e.leader, 'min-w-[6rem]')}</td>
@@ -101,9 +102,10 @@ function renderEntries() {
     ${linkCell(e, i)}
     <td class="p-2 w-14">${input(i, 'order', e.order || '', 'text-center')}</td>
     ${rounds().map((r) => `<td class="p-2 text-center"><input type="checkbox" data-i="${i}" data-t="${r.id}" ${isTarget(e, r.id) ? 'checked' : ''}/></td>`).join('')}
+    ${all ? '' : `<td class="p-2 text-center"><input type="checkbox" data-w="${i}" ${e.withdrawn?.[entryRound] ? 'checked' : ''}/></td>`}
     <td class="p-2">${input(i, 'note', e.note, 'min-w-[10rem]')}</td>
     <td class="p-2"><button data-del="${i}" class="text-rose-500 hover:underline whitespace-nowrap">삭제</button></td></tr>`).join('')
-    || `<tr><td colspan="${11 + rounds().length}" class="p-6 text-center text-slate-400">${all ? '출품작이 없습니다. "+ 출품작 추가" 또는 붙여넣기로 등록하세요.' : '이 심사 구분의 대상 출품작이 없습니다.'}</td></tr>`;
+    || `<tr><td colspan="${(all ? 11 : 12) + rounds().length}" class="p-6 text-center text-slate-400">${all ? '출품작이 없습니다. "+ 출품작 추가" 또는 붙여넣기로 등록하세요.' : '이 심사 구분의 대상 출품작이 없습니다.'}</td></tr>`;
   $('#entry-rows').querySelectorAll('[data-f]').forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
     const r = rows[Number(el.dataset.i)], f = el.dataset.f;
     if (f === 'links') {   // 고른 심사 구분의 링크만 바꾸고 다른 심사 구분 링크는 그대로 둠
@@ -117,6 +119,13 @@ function renderEntries() {
   $('#entry-rows').querySelectorAll('[data-t]').forEach((el) => el.onchange = () => {
     const r = rows[Number(el.dataset.i)];
     r.targets = { ...(r.targets || {}), [el.dataset.t]: el.checked }; dirty = true;
+  });
+  $('#entry-rows').querySelectorAll('[data-w]').forEach((el) => el.onchange = () => {
+    const r = rows[Number(el.dataset.w)];
+    const w = { ...(r.withdrawn || {}) };
+    if (el.checked) w[entryRound] = '기권'; else delete w[entryRound];
+    r.withdrawn = w; dirty = true;
+    el.closest('tr').classList.toggle('bg-rose-50/70', el.checked);
   });
   $('#entry-rows').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
     const r = rows[Number(b.dataset.del)];
@@ -246,9 +255,9 @@ function renderStatus() {
     if (!list.length) continue;
     html += `<div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto"><div class="px-4 py-2.5 border-b font-bold text-sm">${lv.badge} ${lv.name} <span class="text-xs text-slate-400 font-normal">${list.length}건</span></div>
     <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">결과물명(대표자)</th>${judges.map((j) => `<th class="p-2">${esc(j)}</th>`).join('')}</tr></thead><tbody class="divide-y divide-slate-100">
-    ${list.map((e) => `<tr><td class="p-2">${esc(e.title)} <span class="text-slate-400">(${esc(e.leader)})</span></td>${judges.map((j) => {
+    ${list.map((e) => `<tr class="${e.withdrawn?.[statusRound] ? 'bg-rose-50/70' : ''}"><td class="p-2">${esc(e.title)} <span class="text-slate-400">(${esc(e.leader)})</span>${e.withdrawn?.[statusRound] ? ' <b class="text-rose-600">기권</b>' : ''}</td>${judges.map((j) => {
       const k = `${statusRound}|${e.id}|${j}`, s = state.submissions[k];
-      if (!s) return '<td class="p-2 text-center text-slate-300">-</td>';
+      if (!s) return `<td class="p-2 text-center text-slate-300">${e.withdrawn?.[statusRound] ? '기권' : '-'}</td>`;
       return `<td class="p-2 text-center whitespace-nowrap"><b class="${s.recuse ? 'text-slate-400' : 'text-indigo-700'}">${s.recuse ? '회피' : s.total}</b> <button data-undo="${esc(k)}" class="text-[11px] text-rose-500 underline ml-1">취소</button></td>`;
     }).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
@@ -293,8 +302,9 @@ async function renderResults() {
     const verify = needsVerify(lv.code, round);
     // 심사위원별 총점을 열로 보여 줌(명단 순서 + 명단 밖 제출자)
     const judges = [...new Set([...(state.settings.judges || []), ...list.flatMap((r) => r.judges.map((j) => j.judge))])];
-    const need = list.length * judges.length;
-    const got = list.reduce((a, r) => a + r.judges.length, 0);
+    const live = list.filter((r) => !r.withdrawn);   // 기권 출품작은 채점 수에서 뺌
+    const need = live.length * judges.length;
+    const got = live.reduce((a, r) => a + r.judges.length, 0);
     const jCell = (r, name) => {
       const j = r.judges.find((x) => x.judge === name);
       if (!j) return '<td class="p-2 text-center text-slate-300">-</td>';
@@ -305,7 +315,7 @@ async function renderResults() {
       <span class="text-xs font-semibold px-2 py-0.5 rounded-full ${got >= need && need ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">채점 ${got} / ${need}${got >= need && need ? ' · 전원 제출 완료' : ''}</span>
       <span class="text-xs font-normal text-slate-400">평균 점수 높은 순 · 동점 시 세부 항목 순</span></div>
     <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2">순위</th><th class="p-2 text-left">결과물명(대표자)</th><th class="p-2 bg-indigo-50 text-indigo-700">평균</th>${judges.map((j) => `<th class="p-2 whitespace-nowrap">${esc(j)}</th>`).join('')}${items.map((it) => `<th class="p-2">${esc(it.label)}<br><span class="font-normal">평균/${it.max}</span></th>`).join('')}${verify ? '<th class="p-2">작동 검증</th>' : ''}<th class="p-2">결과</th></tr></thead><tbody class="divide-y divide-slate-100">
-    ${list.map((r) => `<tr class="${/진출|등/.test(r.result) ? 'bg-emerald-50/60' : ''}"><td class="p-2 text-center font-bold">${r.rank ?? '-'}</td><td class="p-2">${esc(r.title)} <span class="text-slate-400">(${esc(r.leader)})</span>${r.judges.length ? ` <button data-detail="${r.id}" class="text-[11px] text-indigo-600 underline whitespace-nowrap">상세</button>` : ''}</td>
+    ${list.map((r) => `<tr class="${r.withdrawn ? 'bg-rose-50/70 text-slate-400' : /진출|등/.test(r.result) ? 'bg-emerald-50/60' : ''}"><td class="p-2 text-center font-bold">${r.rank ?? '-'}</td><td class="p-2">${esc(r.title)} <span class="text-slate-400">(${esc(r.leader)})</span>${r.judges.length ? ` <button data-detail="${r.id}" class="text-[11px] text-indigo-600 underline whitespace-nowrap">상세</button>` : ''}</td>
       <td class="p-2 text-center font-bold text-indigo-700 bg-indigo-50/50">${r.average == null ? '-' : r.average.toFixed(2)}</td>
       ${judges.map((j) => jCell(r, j)).join('')}
       ${items.map((it) => `<td class="p-2 text-center">${r.itemAvg[it.key] == null ? '-' : r.itemAvg[it.key].toFixed(1)}</td>`).join('')}

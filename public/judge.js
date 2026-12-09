@@ -76,8 +76,11 @@ async function load() {
 }
 const visible = () => sheet.entries.filter((e) => auth.level === 'ALL' || e.level === auth.level);
 const draftKey = (id) => `draft|${auth.round}|${auth.name}|${id}`;
+// 기권: 관리자가 이 심사 구분에서 기권 처리한 출품작(채점하지 않음, 발표 순번은 그대로 표시)
+const wd = (e) => !!e.withdrawn?.[sheet.round?.id];
 function statusOf(e) {
   const s = sheet.mine[e.id];
+  if (!s && wd(e)) return 'withdrawn';
   if (s) return s.recuse ? 'recuse' : 'done';
   return store.draft(draftKey(e.id)) ? 'draft' : 'none';
 }
@@ -88,8 +91,8 @@ function renderHeader() {
   $('#round-badge').textContent = `${r.name}${r.date ? ` · ${r.date}` : ''}`;
   $('#judge-badge').textContent = `${auth.name} 심사위원`;
   const v = visible();
-  const done = v.filter((e) => sheet.mine[e.id]).length;
-  $('#progress-badge').textContent = `${done} / ${v.length} 제출`;
+  const sv = v.filter((e) => !wd(e)), done = sv.filter((e) => sheet.mine[e.id]).length;
+  $('#progress-badge').textContent = `${done} / ${sv.length} 제출${sv.length < v.length ? ` · 기권 ${v.length - sv.length}` : ''}`;
   const tabs = [['ALL', '전체', sheet.entries.length], ...Object.values(LEVELS).map((l) => [l.code, `${l.short} · ${l.name}`, sheet.entries.filter((e) => e.level === l.code).length])];
   $('#level-tabs').innerHTML = tabs.map(([c, label, n]) => `<button class="tab ${auth.level === c ? 'on' : ''}" data-c="${c}">${label} <span class="ml-1 text-[11px] text-slate-400">${n}</span></button>`).join('');
   $('#level-tabs').querySelectorAll('button').forEach((b) => b.onclick = () => { auth.level = b.dataset.c; store.set('auth', auth); currentId = null; renderHeader(); renderList(); });
@@ -97,7 +100,7 @@ function renderHeader() {
 
 function renderList() {
   const v = visible();
-  const icon = { done: '<span class="text-emerald-600">●</span>', recuse: '<span class="text-slate-400">⊘</span>', draft: '<span class="text-amber-500">◐</span>', none: '<span class="text-slate-300">○</span>' };
+  const icon = { done: '<span class="text-emerald-600">●</span>', recuse: '<span class="text-slate-400">⊘</span>', draft: '<span class="text-amber-500">◐</span>', none: '<span class="text-slate-300">○</span>', withdrawn: '<span class="text-rose-500 font-bold">✕</span>' };
   let html = '', opts = '';
   for (const lv of Object.values(LEVELS)) {
     const list = v.filter((e) => e.level === lv.code);
@@ -108,9 +111,9 @@ function renderList() {
       const st = statusOf(e);
       html += `<button data-id="${e.id}" class="w-full text-left px-4 py-2.5 text-sm flex gap-2 items-start hover:bg-slate-50 ${e.id === currentId ? 'bg-indigo-50 border-l-4 border-indigo-500' : 'border-l-4 border-transparent'}">
         <span class="w-4 flex-shrink-0">${icon[st]}</span>
-        <span class="min-w-0"><span class="block font-semibold text-slate-800 leading-snug">${i + 1}. ${esc(e.title)}</span>
-        <span class="block text-xs text-slate-400">${esc(e.leader)}${st === 'recuse' ? ' · 회피' : ''}</span></span></button>`;
-      opts += `<option value="${e.id}" ${e.id === currentId ? 'selected' : ''}>${i + 1}. ${esc(e.title)} (${esc(e.leader)})</option>`;
+        <span class="min-w-0"><span class="block font-semibold leading-snug ${st === 'withdrawn' ? 'text-slate-400 line-through' : 'text-slate-800'}">${i + 1}. ${esc(e.title)}</span>
+        <span class="block text-xs text-slate-400">${esc(e.leader)}${st === 'recuse' ? ' · 회피' : ''}${st === 'withdrawn' ? ' · <b class="text-rose-600">기권(채점 안 함)</b>' : ''}</span></span></button>`;
+      opts += `<option value="${e.id}" ${e.id === currentId ? 'selected' : ''}>${i + 1}. ${esc(e.title)} (${esc(e.leader)})${wd(e) ? ' - 기권' : ''}</option>`;
     });
     opts += '</optgroup>';
   }
@@ -120,7 +123,7 @@ function renderList() {
   $('#mobile-select').onchange = (ev) => select(Number(ev.target.value));
   $('#empty').classList.toggle('hidden', v.length > 0);
   if (!v.length) { $('#detail').innerHTML = ''; return; }
-  if (!v.some((e) => e.id === currentId)) select((v.find((e) => !sheet.mine[e.id]) || v[0]).id);
+  if (!v.some((e) => e.id === currentId)) select((v.find((e) => !sheet.mine[e.id] && !wd(e)) || v[0]).id);
   else renderDetail();
 }
 function select(id) { currentId = id; renderList(); window.scrollTo({ top: 0 }); }
@@ -132,6 +135,7 @@ function renderDetail() {
   const round = sheet.round, lv = LEVELS[e.level], items = itemsFor(e.level, round), verify = needsVerify(e.level, round);
   const sub = sheet.mine[e.id];
   const locked = !!sub;
+  const W = wd(e) && !sub;   // 기권 출품작: 정보·자료만 보이고 평가표는 숨김
   const st = sub || store.draft(draftKey(e.id)) || { scores: {}, verify: {}, recuse: false };
   st.verify = st.verify || {}; st.verify.notes = st.verify.notes || {};
   const idx = visible().filter((x) => x.level === e.level).findIndex((x) => x.id === e.id) + 1;
@@ -188,7 +192,7 @@ function renderDetail() {
   const navBtn = (x, label) => x
     ? `<button data-go="${x.id}" class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold hover:bg-slate-50 whitespace-nowrap" title="${esc(x.title)}">${label}</button>`
     : `<span class="px-3 py-2 text-sm text-slate-300 whitespace-nowrap">${label}</span>`;
-  const stateText = locked ? (sub.recuse ? '<b class="text-slate-500">회피 제출</b>' : `<b class="text-emerald-600">제출 완료 ${sub.total}점</b>`) : `<span class="text-slate-500">현재 총점 <b id="total-bar" class="text-indigo-700">${total}</b> / 100</span>`;
+  const stateText = W ? '<b class="text-rose-600">기권 · 채점 안 함</b>' : locked ? (sub.recuse ? '<b class="text-slate-500">회피 제출</b>' : `<b class="text-emerald-600">제출 완료 ${sub.total}점</b>`) : `<span class="text-slate-500">현재 총점 <b id="total-bar" class="text-indigo-700">${total}</b> / 100</span>`;
   const nav = `<div class="sticky top-[7.25rem] z-40 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-2 bg-slate-100/95 backdrop-blur border-b border-slate-200 flex items-center gap-2">
     ${navBtn(prev, '◀ 이전 팀')}
     <div class="flex-1 min-w-0 text-center leading-tight">
@@ -198,6 +202,7 @@ function renderDetail() {
     ${navBtn(next, '다음 팀 ▶')}
   </div>`;
   $('#detail').innerHTML = `${nav}
+  ${W ? `<div class="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-sm font-semibold">이 팀은 2차 최종 심사 참가를 포기(기권)했습니다. 채점하지 않습니다. ${esc(typeof e.withdrawn[round.id] === 'string' && e.withdrawn[round.id] !== '기권' ? e.withdrawn[round.id] : '')} 다음 팀으로 넘어가세요.</div>` : ''}
   ${locked ? `<div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm font-semibold">${sub.recuse ? '회피로 제출한 심사표입니다.' : `제출 완료된 심사표입니다 (${sub.total}점).`} ${new Date(sub.submittedAt).toLocaleString('ko-KR')} 제출 · 수정은 사업단에 제출 취소 요청</div>` : ''}
   <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
     <div class="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
@@ -216,7 +221,7 @@ function renderDetail() {
       ${e.note ? `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3">${esc(e.note)}</p>` : ''}
     </div>
   </section>
-
+  ${W ? '' : `
   <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 ${locked ? 'locked' : ''}">
     <label class="flex items-start gap-3 cursor-pointer">
       <input type="checkbox" id="recuse" ${st.recuse ? 'checked' : ''} ${locked ? 'disabled' : ''} class="mt-1 w-4 h-4"/>
@@ -250,10 +255,11 @@ function renderDetail() {
       ${locked ? '' : `<div class="flex gap-2"><button id="save-draft" class="px-4 py-2.5 rounded-lg border border-slate-300 text-sm font-semibold hover:bg-slate-50">임시 저장</button>
       <button id="submit" class="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold">제출</button></div>`}
     </div>
-  </section>`;
+  </section>`}`;
 
   $('#detail').querySelectorAll('[data-go]').forEach((b) => b.onclick = () => select(Number(b.dataset.go)));
   renderGuide();
+  if (W) return;
   if (locked) { updateSaving(st); return; }
   bindEditor(e, items, verify, st);
 }
@@ -349,7 +355,7 @@ function bindEditor(e, items, verify, st) {
         $('#confirm-modal').classList.add('hidden');
         // 다음 발표 팀(지금 팀 뒤에서 아직 안 낸 첫 팀, 없으면 앞쪽에서 남은 팀)
         const seq = visible(), at = seq.findIndex((x) => x.id === e.id);
-        const next = [...seq.slice(at + 1), ...seq.slice(0, at)].find((x) => !sheet.mine[x.id]);
+        const next = [...seq.slice(at + 1), ...seq.slice(0, at)].find((x) => !sheet.mine[x.id] && !wd(x));
         renderHeader();
         if (next) select(next.id); else { renderList(); alert('선택한 분야의 심사표를 모두 제출했습니다. 감사합니다.'); }
       } catch (err) { alert(err.message); }
@@ -510,7 +516,7 @@ function renderGuide() {
   $('#guide-body').querySelectorAll('[data-pick]').forEach((el) => el.onclick = () => goEntry(Number(el.dataset.pick)));
   $('#guide-body').querySelectorAll('[data-lv]').forEach((el) => el.onclick = () => { guideLevel = el.dataset.lv; renderGuide(); });
 }
-const stIcon = (e) => ({ done: '<span class="text-emerald-600">●</span>', recuse: '<span class="text-slate-400">⊘</span>', draft: '<span class="text-amber-500">◐</span>', none: '<span class="text-slate-300">○</span>' }[statusOf(e)]);
+const stIcon = (e) => ({ done: '<span class="text-emerald-600">●</span>', recuse: '<span class="text-slate-400">⊘</span>', draft: '<span class="text-amber-500">◐</span>', none: '<span class="text-slate-300">○</span>', withdrawn: '<span class="text-rose-500 font-bold">✕</span>' }[statusOf(e)]);
 function guideTime() {
   const g = GUIDE[auth.round];
   const d = new Date();
@@ -528,7 +534,7 @@ function guideTime() {
       return `<button data-pick="${e.id}" class="w-full text-left px-2 py-1.5 flex gap-2 items-start hover:bg-indigo-50 ${e.id === currentId ? 'bg-indigo-50 border-l-4 border-indigo-500' : 'border-l-4 border-transparent'}">
         <span class="text-[11px] text-slate-500 w-[4.6rem] flex-shrink-0 pt-0.5">${hhmm(s)}~${hhmm(s + g.slotMin)}</span>
         <span class="w-4 flex-shrink-0">${stIcon(e)}</span>
-        <span class="min-w-0 text-xs"><b>${i + 1}. ${esc(e.leader)}</b>${live ? ' <b class="text-amber-600">발표 중</b>' : ''}<br><span class="text-slate-500">${esc(e.title)}</span></span></button>`;
+        <span class="min-w-0 text-xs"><b>${i + 1}. ${esc(e.leader)}</b>${wd(e) ? ' <b class="text-rose-600">기권</b>' : live ? ' <b class="text-amber-600">발표 중</b>' : ''}<br><span class="text-slate-500">${esc(e.title)}</span></span></button>`;
     }).join('')}</div>`;
   }
   return html;
@@ -573,10 +579,10 @@ function guideSheet() {
       const v = verify && st?.verify ? (VERIFY_ITEMS.every((vi) => st.verify[vi.key] === true) ? '<b class="text-emerald-600">통과</b>' : VERIFY_ITEMS.some((vi) => st.verify[vi.key] === false) ? '<b class="text-rose-600">미통과</b>' : '-') : '-';
       return `<tr data-pick="${e.id}" class="cursor-pointer hover:bg-indigo-50 ${e.id === currentId ? 'bg-indigo-50' : ''}">
         <td class="p-1 text-center">${stIcon(e)}</td><td class="p-1 whitespace-nowrap">${i + 1}. ${esc(e.leader.length > 6 ? e.leader.slice(0, 6) + '…' : e.leader)}</td>
-        ${st?.recuse ? `<td colspan="${items.length + 1}" class="p-1 text-center text-slate-400">회피</td>` : `${items.map((it) => `<td class="p-1 text-center">${sc[it.key] ?? '<span class="text-slate-300">-</span>'}</td>`).join('')}<td class="p-1 text-center font-bold ${sub ? 'text-indigo-700' : 'text-amber-600'}">${filled ? total : '-'}</td>`}
-        ${verify ? `<td class="p-1 text-center">${st?.recuse ? '' : v}</td>` : ''}</tr>`;
+        ${!sub && wd(e) ? `<td colspan="${items.length + 1}" class="p-1 text-center text-rose-500">기권</td>` : st?.recuse ? `<td colspan="${items.length + 1}" class="p-1 text-center text-slate-400">회피</td>` : `${items.map((it) => `<td class="p-1 text-center">${sc[it.key] ?? '<span class="text-slate-300">-</span>'}</td>`).join('')}<td class="p-1 text-center font-bold ${sub ? 'text-indigo-700' : 'text-amber-600'}">${filled ? total : '-'}</td>`}
+        ${verify ? `<td class="p-1 text-center">${st?.recuse || (!sub && wd(e)) ? '' : v}</td>` : ''}</tr>`;
     }).join('');
-    html += `<p class="mt-3 mb-1 text-xs font-bold text-slate-700">${esc(lv.badge)} ${esc(lv.name)} <span class="font-normal text-slate-500">제출 ${list.filter((e) => sheet.mine[e.id]).length}/${list.length}${cnt ? ` · 내 평균 ${(sum / cnt).toFixed(1)}` : ''}</span></p>
+    html += `<p class="mt-3 mb-1 text-xs font-bold text-slate-700">${esc(lv.badge)} ${esc(lv.name)} <span class="font-normal text-slate-500">제출 ${list.filter((e) => sheet.mine[e.id]).length}/${list.filter((e) => !wd(e)).length}${cnt ? ` · 내 평균 ${(sum / cnt).toFixed(1)}` : ''}</span></p>
     <div class="overflow-x-auto"><table class="w-full text-[11px] border border-slate-200"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-1"></th><th class="p-1 text-left">팀</th>${items.map((it) => `<th class="p-1 font-semibold" title="${esc(it.label)}">${SHORT[it.key] || esc(it.label.slice(0, 2))}<br><span class="font-normal">${it.max}</span></th>`).join('')}<th class="p-1">합계</th>${verify ? '<th class="p-1">검증</th>' : ''}</tr></thead><tbody class="divide-y divide-slate-100">${rows}</tbody></table></div>`;
   }
   return html;
