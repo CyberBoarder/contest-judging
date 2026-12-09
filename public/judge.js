@@ -381,32 +381,73 @@ const LINK_CATS = [
   ['대용량 링크', '대용량 공유 링크', '용량이 커서 드라이브 링크로 낸 자료(영상 등)'],
 ];
 const VERIFY_DOC = /테스트|처리시간|실행로그|로그|결과보고서|측정|시연/;
-function parseLink(l) {
-  let label = String(l.label || '자료'), old = '', type = '';
+// 파일명 규칙(분야_학과_대표자_결과물명_서류구분)으로 낸 긴 이름에서 서류 이름만 남김
+const nz = (s) => String(s || '').replace(/[\s·.,'"‘’“”()\-]/g, '').toLowerCase();
+const DOC_NAMES = [[/양식\s*4|결과\s*보고/, '결과보고서 [양식 4]'], [/양식\s*5|처리\s*시간/, '처리시간 측정 기록표 [양식 5]'], [/양식\s*6|테스트/, '테스트 결과표 [양식 6]'],
+  [/양식\s*7|추가\s*개선/, '추가 개선내역서·현장검증 보고서 [양식 7]'], [/양식\s*8|계정/, '계정 활용 내역서 [양식 8]']];
+function tidyName(name, e) {
+  let parts = String(name).replace(/[ᄀ-ᇿ㄰-㆏]+$/, '').split('_').map((s) => s.trim()).filter(Boolean);
+  // 서버에서 50자로 잘린 이름은 마지막 칸이 중간에 끊긴 것이므로 버림
+  if (parts.length >= 3 && String(name).length >= 48) parts.pop();
+  if (parts.length >= 3 && e) {
+    const t = nz(e.title), ld = nz(e.leader), dp = nz(e.dept);
+    const keep = parts.filter((p) => {
+      const q = nz(p);
+      if (!q) return false;
+      if (/^(아이디어(공모전)?|(ai)?자동화해커톤|해커톤|poc|icpbl.*|캡스톤.*|lv\d|level\d|l\d)$/.test(q)) return false;
+      if (q === ld || (dp && q === dp) || /^[가-힣]{2,10}(학과|과)$/.test(p.trim())) return false;
+      if (q.length >= 3 && (t.includes(q) || q.includes(t.slice(0, Math.max(4, Math.min(8, t.length)))))) return false;
+      return true;
+    });
+    // 남는 칸이 없으면 이름이 잘린 것: 서류 종류를 이름으로 알 수 없음
+    if (keep.length) parts = keep; else return '';
+  }
+  let out = parts.join(' · ').replace(/^\[양식\s*(\d+)\]\s*/, '양식$1 ');
+  const doc = DOC_NAMES.find(([re]) => re.test(out) && out.length <= 24 && !/로그|원자료|증빙|캡처|캡쳐/.test(out));
+  if (doc) out = doc[1] + (/_0?(\d+)$/.test(name) ? ` ${name.match(/_0?(\d+)$/)[1]}` : '');
+  return out;
+}
+function parseLink(l, e) {
+  let label = String(l.label || '자료').normalize('NFC'), old = '', type = '';
   const m = label.match(/^\(이전 제출 ([^)]*)\)\s*/); if (m) { old = m[1]; label = label.slice(m[0].length); }
   const t = label.match(/\s*\[([^\]]{1,8})\]$/); if (t) { type = t[1]; label = label.slice(0, t.index); }
   const c = label.match(/^([^:]{1,20}):\s*(.+)$/);
   const base = c ? c[1].trim() : label.replace(/\s*\d+$/, '').trim();
   const cat = LINK_CATS.find(([k]) => k === base);
   const num = label.match(/\s(\d+)$/);
-  const name = cat ? (c ? c[2].trim() : num ? `파일 ${num[1]}` : cat[1]) : label;
-  return { cat: cat ? cat[0] : null, name, type, old, url: l.url };
+  const raw = cat ? (c ? c[2].trim() : num ? `파일 ${num[1]}` : cat[1]) : label;
+  const name = cat && c ? (tidyName(raw, e) || `${cat[1]} (이름 잘림 · 열어서 확인)`) : raw;
+  if (type === '코드') type = '웹·코드';
+  return { cat: cat ? cat[0] : null, name, raw, type, old, url: l.url };
+}
+// 분야별로 꼭 있어야 할 서류가 제출 자료에 있는지(파일 이름 기준) 한 줄로 보여 줌
+function docCheck(e, round, ps) {
+  const has = (f) => ps.some((p) => !p.old && f(p));
+  const nm = (re) => (p) => re.test(p.name) || re.test(p.raw || '');
+  const list = needsVerify(e.level, round)
+    ? [['발표 자료', (p) => p.cat === '발표자료'], ['결과보고서', nm(/결과\s*보고/)], ['처리시간 측정 기록표', nm(/처리\s*시간/)], ['테스트 결과표', nm(/테스트/)],
+       ['계정 활용 내역서', nm(/계정/)], ['시연영상', (p) => p.cat === '시연영상' || p.cat === '대용량 링크' || p.type === '영상'], ['실행로그', nm(/로그/)],
+       ...(e.level === 'L3' ? [['추가 개선 내역', (p) => p.cat === '추가개선내역' || /추가\s*개선|현장\s*검증/.test(p.name)]] : [])]
+    : [['보완 기획안', (p) => p.cat === '보완기획안' && !/계정/.test(p.name)], ['발표 자료', (p) => p.cat === '발표자료'], ['계정 활용 내역서', nm(/계정/)]];
+  const rows = list.map(([n, f]) => [n, has(f)]);
+  const miss = rows.filter(([, ok]) => !ok).length;
+  return `<div class="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]"><span class="font-bold text-slate-600">필수 서류</span>${rows.map(([n, ok]) => `<span class="px-1.5 py-0.5 rounded ${ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${ok ? '✓' : '✕'} ${esc(n)}</span>`).join('')}${miss ? '<span class="text-slate-400">✕는 파일 이름으로 찾지 못한 서류(다른 이름으로 냈을 수 있음)</span>' : ''}</div>`;
 }
 const TYPE_CLS = { PDF: 'bg-rose-100 text-rose-700', PPT: 'bg-orange-100 text-orange-700', 영상: 'bg-violet-100 text-violet-700', 엑셀: 'bg-emerald-100 text-emerald-700', Word: 'bg-sky-100 text-sky-700', 한글: 'bg-sky-100 text-sky-700' };
 function linkBtn(p, verifyLv, ref) {
   const hint = verifyLv && !ref && (p.cat === '시연영상' || VERIFY_DOC.test(p.name));
   return `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${ref ? 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100' : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-50'} ${p.old ? 'opacity-60' : ''}">
-    ${p.type ? `<span class="px-1 rounded text-[10px] font-bold ${TYPE_CLS[p.type] || 'bg-slate-100 text-slate-600'}">${esc(p.type)}</span>` : ''}<span>${esc(p.name)}</span>${p.old ? `<span class="text-[10px] font-normal text-slate-500">이전 제출 ${esc(p.old)}</span>` : ''}${hint ? '<span class="text-[10px] font-bold text-emerald-700">검증 참고</span>' : ''}<span class="text-slate-400">↗</span></a>`;
+    ${p.type ? `<span class="px-1 rounded text-[10px] font-bold ${TYPE_CLS[p.type] || 'bg-slate-100 text-slate-600'}">${esc(p.type)}</span>` : ''}<span title="${esc(p.raw || p.name)}">${esc(p.name)}</span>${p.old ? `<span class="text-[10px] font-normal text-slate-500">이전 제출 ${esc(p.old)}</span>` : ''}${hint ? '<span class="text-[10px] font-bold text-emerald-700">검증 참고</span>' : ''}<span class="text-slate-400">↗</span></a>`;
 }
 function linksHtml(e, round) {
   const rIdx = META.rounds.findIndex((r) => r.id === round.id);
   const lr = (l) => (l.round && META.rounds.some((r) => r.id === l.round) ? l.round : META.rounds[0]?.id);
   const verifyLv = needsVerify(e.level, round);
-  const mine = (e.links || []).filter((l) => lr(l) === round.id).map(parseLink);
+  const mine = (e.links || []).filter((l) => lr(l) === round.id).map((l) => parseLink(l, e));
   let html = '';
   if (mine.length) {
     const groups = [...LINK_CATS.map(([k, n, d]) => [k, n, d, mine.filter((p) => p.cat === k)]), [null, '기타 자료', '', mine.filter((p) => !p.cat)]].filter((g) => g[3].length);
-    html += `<p class="text-xs font-bold text-slate-700 mb-2">${esc(round.name)} 제출 자료 <span class="font-normal text-slate-400">${mine.length}개 · 누르면 새 창으로 열림</span></p>
+    html += `<p class="text-xs font-bold text-slate-700 mb-2">${esc(round.name)} 제출 자료 <span class="font-normal text-slate-400">${mine.length}개 · 누르면 새 창으로 열림</span></p>${rIdx > 0 ? docCheck(e, round, mine) : ''}
     <div class="rounded-lg border border-slate-200 divide-y divide-slate-100">${groups.map(([, n, d, ps]) => `<div class="p-2.5 grid grid-cols-1 lg:grid-cols-12 gap-2 items-start">
       <div class="lg:col-span-3"><p class="text-xs font-bold text-slate-800">${esc(n)}</p>${d ? `<p class="text-[11px] text-slate-500 leading-snug">${esc(d)}</p>` : ''}</div>
       <div class="lg:col-span-9 flex flex-wrap gap-1.5">${ps.map((p) => linkBtn(p, verifyLv, false)).join('')}</div></div>`).join('')}</div>`;

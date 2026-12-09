@@ -271,6 +271,21 @@ async function renderResults() {
   let data;
   try { data = await api(`/api/admin/results?round=${encodeURIComponent(resultRound)}`); } catch { return; }
   let html = `<p class="text-xs text-slate-600 bg-white rounded-lg border border-slate-200 px-3 py-2"><b>${esc(round.name)}</b> · ${BASIS_LABEL[round.basis]} · ${MODE_LABEL[round.mode]} · 분야별 ${round.count}팀${round.verify ? ' · 해커톤·PoC 작동 검증 적용' : ''}</p>`;
+  // 최종 수상자 명단(수상 방식 심사 구분만): 분야별 1·2·3등을 한 표로 모아 시상식에 바로 씀
+  if (round.mode === 'award') {
+    const win = Object.values(LEVELS).flatMap((lv) => (data.results[lv.code] || []).filter((r) => /^\d+등$/.test(r.result)).map((r) => ({ lv, r })));
+    const done = Object.values(LEVELS).every((lv) => (data.results[lv.code] || []).filter((r) => r.judges.length).every((r) => r.judges.length >= (state.settings.judges || []).length)) && win.length > 0;
+    const key = (s) => String(s || '').replace(/\s/g, '').toLowerCase();
+    const dup = win.filter((w) => win.some((x) => x !== w && x.lv.code !== w.lv.code && key(x.r.leader) === key(w.r.leader)));
+    const rowsHtml = win.map(({ lv, r }) => `<tr class="${dup.some((d) => d.r === r) ? 'bg-amber-50' : ''}"><td class="p-2">${esc(lv.name)}</td><td class="p-2 text-center font-bold">${esc(r.result)}</td><td class="p-2">${esc(r.title)}</td><td class="p-2 text-center">${esc(r.leader)}</td><td class="p-2 text-center">${esc(r.dept || '')}</td><td class="p-2 text-center">${r.average.toFixed(2)}</td></tr>`).join('');
+    html += `<div id="winners" class="bg-white rounded-xl border-2 ${done ? 'border-emerald-300' : 'border-amber-300'} shadow-sm overflow-x-auto">
+      <div class="px-4 py-2.5 border-b flex flex-wrap items-center gap-2"><b class="text-sm">최종 수상자 명단</b>
+        <span class="text-xs font-semibold px-2 py-0.5 rounded-full ${done ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">${done ? '모든 심사위원 채점 완료 · 확정 가능' : '잠정(채점 진행 중)'}</span>
+        <button id="print-winners" class="ml-auto text-xs px-3 py-1 rounded-lg border border-slate-300 hover:bg-slate-50">명단 인쇄</button></div>
+      <table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">분야</th><th class="p-2">등위</th><th class="p-2 text-left">결과물명</th><th class="p-2">대표자</th><th class="p-2">학과</th><th class="p-2">평균</th></tr></thead>
+      <tbody class="divide-y divide-slate-100">${rowsHtml || `<tr><td colspan="6" class="p-3 text-center text-slate-400">아직 산정된 수상작이 없습니다.</td></tr>`}</tbody></table>
+      <p class="px-4 py-2 text-[11px] text-slate-500">평균 점수순 · 동점 시 세부 항목순 · 해커톤·PoC는 작동 검증 통과(심사위원 과반)만 수상. 적격 팀이 3팀보다 적으면 그 등위는 미선정.${dup.length ? ` <b class="text-amber-700">노란 줄: 같은 대표자가 두 분야에서 수상권입니다. 운영 기준(점수 높은 분야만 수상 등)에 따라 확인하세요.</b>` : ''}</p></div>`;
+  }
   for (const lv of Object.values(LEVELS)) {
     const list = data.results[lv.code] || [];
     if (!list.length) { html += `<div class="bg-white rounded-xl border border-slate-200 p-4 text-sm"><b>${lv.badge} ${lv.name}</b> <span class="text-slate-400 ml-2">대상 출품작 없음 (적격 출품작이 없으면 해당 부문 미선정)</span></div>`; continue; }
@@ -299,6 +314,11 @@ async function renderResults() {
       ${r.judges.length ? `<tr data-detail-row="${r.id}" class="hidden bg-slate-50"><td></td><td colspan="${cols}" class="p-2">${judgeDetail(r, items, verify)}</td></tr>` : ''}`).join('')}</tbody></table></div>`;
   }
   $('#result-body').innerHTML = html;
+  if ($('#print-winners')) $('#print-winners').onclick = () => {
+    const w = window.open('', '_blank');
+    w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>최종 수상자 명단</title><style>body{font-family:'Malgun Gothic',sans-serif;padding:20mm}h1{text-align:center;font-size:20pt}table{border-collapse:collapse;width:100%;font-size:12pt}th,td{border:1px solid #444;padding:6px 8px}th{background:#eef}p{font-size:10pt;color:#333}button,.ml-auto,span.rounded-full{display:none}</style></head><body><h1>${esc(round.name)} 최종 수상자 명단</h1>${$('#winners').querySelector('table').outerHTML}<p>${new Date().toLocaleString('ko-KR')} 기준 · 온라인 심사시스템 집계</p></body></html>`);
+    w.document.close(); w.focus(); w.print();
+  };
   $('#result-body').querySelectorAll('[data-detail]').forEach((b) => {
     const row = $(`#result-body [data-detail-row="${b.dataset.detail}"]`);
     const show = (open) => { row.classList.toggle('hidden', !open); b.textContent = open ? '접기' : '상세'; };

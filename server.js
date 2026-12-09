@@ -379,11 +379,12 @@ const FILE_TYPES = [[/^pdf$/, 'PDF'], [/^(pptx?|key)$/, 'PPT'], [/^docx?$/, 'Wor
 function fileLabel(qLabel, name) {
   const ext = ((String(name || '').match(/\.([A-Za-z0-9]{1,5})$/) || [])[1] || '').toLowerCase();
   const type = (FILE_TYPES.find(([re]) => re.test(ext)) || [])[1];
-  let stem = String(name || '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/\s+-\s+[^-]{1,40}$/, '').replace(/\d{6,}/g, '').trim();
+  let stem = String(name || '').normalize('NFC').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/\s+-\s+[^-]{1,40}$/, '').replace(/\d{6,}/g, '').trim();
   if (!stem) return qLabel;
   const parts = stem.split('_').map((s) => s.trim()).filter(Boolean);
-  // 파일명 규칙(분야_학과_이름_주제_서류명)을 지킨 파일은 마지막 칸(서류명)만
-  if (parts.length >= 5 && /^(아이디어|해커톤|poc)$/i.test(parts[0])) stem = parts.slice(4).join('_');
+  // 파일명 규칙(분야_학과_이름_주제_서류명)을 지킨 파일은 다섯째 칸부터(서류명)만. "아이디어 공모전", "AI 자동화 해커톤" 같은 분야명도 인정
+  if (parts.length >= 5 && /아이디어|해커톤|poc|ic-?pbl|캡스톤/i.test(parts[0])) stem = parts.slice(4).join('_');
+  else if (parts.length >= 3 && stem.length > 50) stem = parts.slice(-2).join('_');
   return str(`${qLabel}: ${str(stem, 50)}${type ? ` [${type}]` : ''}`, 90);
 }
 function normalizeLaterRecord(rec) {
@@ -453,6 +454,12 @@ function buildLaterPlan(records, rid, includeLate) {
     hit.add(e.id);
     const have = new Set((e.links || []).map((l) => l.url));
     const newLinks = links.filter((l) => !have.has(l.url));
+    // 이미 붙은 링크는 지우지 않고, 자동으로 붙인 이름(같은 문항 접두어)이 바뀐 경우만 새 이름으로 고침
+    for (const l of links) {
+      const cur = (e.links || []).find((x) => x.url === l.url && x.round === rid);
+      const q = (s) => String(s || '').replace(/^\(이전 제출 [^)]*\)\s*/, '').split(':')[0];
+      if (cur && cur.label !== l.label && q(cur.label) === q(l.label)) (plan.relabel = plan.relabel || []).push({ id: e.id, url: l.url, label: l.label });
+    }
     if (newLinks.length) plan.update.push({ ...item, id: e.id, title: e.title, leader: e.leader, formLeader: last.leader, newLinks });
     else plan.unchanged++;
   }
@@ -545,7 +552,12 @@ function applyImportPlan(plan, exclude, assign) {
     const e = db.entries.find((x) => x.id === id && (!plan.round || inRound(x, plan.round)));
     if (e && addLinks(e, u.links)) updated++;
   }
-  return { added, updated };
+  let relabeled = 0;
+  for (const r of plan.relabel || []) {
+    const l = db.entries.find((x) => x.id === r.id)?.links?.find((x) => x.url === r.url && x.round === plan.round);
+    if (l && l.label !== r.label) { l.label = r.label; relabeled++; }
+  }
+  return { added, updated, relabeled };
 }
 
 // ---------- 라우팅 ----------
@@ -726,7 +738,7 @@ async function runAutoSync() {
       const plan = buildImportPlan(await fetchFormRecords(r.id), false, r.id);
       const res = applyImportPlan(plan, [], {});
       autoSync[r.id] = { at: new Date().toISOString(), updated: res.updated, unmatched: plan.unmatched.length, missing: plan.missing.length, late: plan.late };
-      if (res.updated) { addLog('system', 'auto-import', `${r.id} 구글 폼 자동 동기화: 파일 추가 ${res.updated}건`); save(); }
+      if (res.updated || res.relabeled) { addLog('system', 'auto-import', `${r.id} 구글 폼 자동 동기화: 파일 추가 ${res.updated}건, 이름 정리 ${res.relabeled}건`); save(); }
     } catch (e) { autoSync[r.id] = { at: new Date().toISOString(), error: e.message }; }
   }
 }
